@@ -1,0 +1,19 @@
+* { box-sizing: border-box }
+body { margin: 0; font: 1rem/1.55 Inter, system-ui, sans-serif; color: #172b38; background: #f6f8fa }
+header { padding: 1rem max(5vw, 1rem); background: #173749 }
+header a { color: white; font-weight: 700; text-decoration: none }
+main { width: min(68rem, 92%); margin: 2rem auto }
+h1 { font-size: clamp(2rem, 5vw, 3rem); line-height: 1.12; overflow-wrap: anywhere }
+a { color: #145777 }
+.board { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,20rem),1fr)); gap: 1rem }
+section, details, article { border: 1px solid #cad4da; border-radius: .55rem; padding: 1rem; margin: 1rem 0 }
+article, details { background: white }
+article, .body { overflow-wrap: anywhere }
+.body { white-space: pre-wrap }
+article h3 { margin: .35rem 0 }
+h2 { margin-top: 1rem }
+form, label { display: grid; gap: .5rem }
+form { margin: 1rem 0; max-width: 44rem; gap: 1rem }
+input, select, textarea, button { font: inherit; border: 1px solid #879aa4; border-radius: .35rem; padding: .55rem; width: 100% }
+button { width: fit-content; background: #11516b; color: white; cursor: pointer; padding-inline: 1rem }
+summary { cursor: pointer; font-weight: 650 }
