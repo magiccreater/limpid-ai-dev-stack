@@ -1,11 +1,14 @@
 from concurrent.futures import ThreadPoolExecutor
 import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from board import create_app
+import coding
+from coding_worker import run_kit, run_once as run_coding_once
 from research_worker import ResearchError, research, run_once
 import runs
 
@@ -19,6 +22,7 @@ class BoardTest(unittest.TestCase):
         agents.mkdir(parents=True)
         (agents / "researcher.md").write_text("---\nname: researcher\narea: Research\n---\nRole")
         (agents / "deep-researcher.md").write_text("---\nname: deep-researcher\narea: Research\n---\nRole")
+        (agents / "feature-implementer.md").write_text("---\nname: feature-implementer\narea: Coding\n---\nRole")
         self.database = self.root / "board.db"
         self.client = create_app(self.database, self.root).test_client()
         self.form = self.new_form()
@@ -185,6 +189,65 @@ class BoardTest(unittest.TestCase):
         detail = restarted.get(url).get_data(as_text=True)
         self.assertIn("Original failure", detail)
         self.assertIn("Migrated result [1].", detail)
+
+    def test_coding_workflow_uses_isolated_checkout_and_explicit_apply(self):
+        repo = self.root / "project"
+        repo.mkdir()
+        coding.git(repo, "init", "-q")
+        original = repo / "notes.txt"
+        original.write_text("Before\n")
+        coding.git(repo, "add", "--", "notes.txt")
+        coding.git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                   "commit", "-qm", "Initial")
+        kit = self.root / "kit"
+        supervisor = kit / "template/.claude/god/worker/run.py"
+        supervisor.parent.mkdir(parents=True)
+        supervisor.write_text(
+            "import subprocess\n"
+            "def require_linux_workspace(root): pass\n"
+            "def execute(args, root, record):\n"
+            "    assert args.single and args.brief == 'Change the notes.'\n"
+            "    (root / 'notes.txt').write_text('After\\n')\n"
+            "    patch = subprocess.check_output(['git', 'diff'], cwd=root)\n"
+            "    subprocess.check_call(['git', 'checkout', '--', 'notes.txt'], cwd=root)\n"
+            "    (record / 'changes.patch').write_bytes(patch)\n"
+            "    (record / 'report.txt').write_text('Test: fixture executed.')\n"
+        )
+        self.client = create_app(self.database, self.root, repo).test_client()
+        self.form = self.new_form()
+        url = self.client.post("/tasks", data=dict(
+            self.form, agent=coding.AGENT, brief="Change the notes."
+        )).location
+        fields = dict(csrf=self.form["csrf"], version=1)
+        self.assertEqual(self.client.post(url + "/coding", data=fields).status_code, 409)
+        self.client.post(url + "/brief", data=dict(fields, action="approve"))
+        for _ in range(2):
+            self.assertEqual(self.client.post(url + "/coding", data=fields).status_code, 303)
+        self.assertTrue(run_coding_once(self.database, repo, lambda job: run_kit(kit, repo, job, self.root)))
+        self.assertFalse(run_coding_once(self.database, repo, lambda job: run_kit(kit, repo, job, self.root)))
+        self.assertEqual(original.read_text(), "Before\n")
+        detail = self.client.get(url).get_data(as_text=True)
+        self.assertIn("Test: fixture executed.", detail)
+        self.assertIn("+After", detail)
+        self.assertIn("Apply and stage patch", detail)
+        digest = re.search(r'name="patch_digest" value="([^"]+)"', detail).group(1)
+        approve = dict(csrf=fields["csrf"], patch_digest=digest)
+        apply_url = url + "/coding/1/apply"
+        self.assertEqual(self.client.post(apply_url, data=dict(approve, patch_digest="wrong")).status_code, 409)
+        original.write_text("Owner edited the file.\n")
+        self.assertEqual(self.client.post(apply_url, data=approve).status_code, 409)
+        self.assertEqual(original.read_text(), "Owner edited the file.\n")
+        original.write_text("Before\n")
+        # A different clean HEAD also invalidates the approval.
+        coding.git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                   "commit", "--allow-empty", "-qm", "Moved")
+        self.assertEqual(self.client.post(apply_url, data=approve).status_code, 409)
+        subprocess.run(["git", "-C", str(repo), "checkout", "-q", "--detach", "HEAD^"], check=True)
+        for _ in range(2):
+            self.assertEqual(self.client.post(apply_url, data=approve).status_code, 303)
+        self.assertEqual(original.read_text(), "After\n")
+        self.assertIn(b"+After", coding.git(repo, "diff", "--cached"))
+        self.assertIn("· Applied", self.client.get(url).get_data(as_text=True))
 
     def test_private_project_and_input_boundaries(self):
         self.assertEqual(self.client.post("/tasks", data=dict(self.form, csrf="bad")).status_code, 403)

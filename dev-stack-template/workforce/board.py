@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 from flask import Flask, abort, g, redirect, render_template, request, url_for
 import yaml
 
+import coding
 import runs
 
 
@@ -52,14 +53,15 @@ CREATE TABLE IF NOT EXISTS briefs (
 """
 
 
-def create_app(database, army):
+def create_app(database, army, coding_repo=None):
+    coding_repo = coding_repo.resolve(strict=True) if coding_repo else None
     agents = catalog(army)
     app = Flask(__name__)
     # URL encoding can expand each Unicode character to 12 bytes, plus other fields.
     app.config.update(MAX_CONTENT_LENGTH=128 * 1024, TRUSTED_HOSTS=["localhost", "127.0.0.1"])
     csrf = secrets.token_urlsafe(32)
     with closing(runs.connect(database)) as conn:
-        conn.executescript(SCHEMA)
+        conn.executescript(SCHEMA + coding.SCHEMA)
         runs.initialize(conn)
 
     def db():
@@ -99,11 +101,16 @@ def create_app(database, army):
         conn = db()
         with conn:
             runs.expire(conn)
+            coding.expire(conn)
         tasks = conn.execute("""
-            SELECT t.*, b.approved_at, r.status AS run_status, r.version AS run_version, r.created_at, r.started_at
+            SELECT t.*, b.approved_at, COALESCE(c.status, r.status) AS run_status,
+                COALESCE(c.version, r.version) AS run_version, r.created_at, r.started_at
             FROM tasks t JOIN briefs b ON t.id=b.task_id
             LEFT JOIN research_runs r ON r.id=(
                 SELECT id FROM research_runs WHERE task_id=b.task_id ORDER BY id DESC LIMIT 1
+            )
+            LEFT JOIN coding_runs c ON c.id=(
+                SELECT id FROM coding_runs WHERE task_id=b.task_id ORDER BY id DESC LIMIT 1
             )
             WHERE b.version=(SELECT MAX(version) FROM briefs WHERE task_id=t.id)
             ORDER BY t.id DESC
@@ -147,6 +154,7 @@ def create_app(database, army):
         conn = db()
         with conn:
             runs.expire(conn)
+            coding.expire(conn)
         attempts = conn.execute("SELECT * FROM research_runs WHERE task_id=? ORDER BY id DESC",
                                 (task_id,)).fetchall()
         can_run = (task["agent"] == runs.AGENT and versions[0]["approved_at"]
@@ -155,8 +163,13 @@ def create_app(database, army):
         retry = attempts[0] if (attempts and attempts[0]["status"] == "failed"
                                 and attempts[0]["version"] == versions[0]["version"]
                                 and versions[0]["approved_at"]) else None
+        coding_jobs = conn.execute("SELECT * FROM coding_runs WHERE task_id=? ORDER BY id DESC",
+                                   (task_id,)).fetchall()
+        coding_enabled = coding_repo and task["agent"] == coding.AGENT
         return render_template("detail.html", task=task, versions=versions, attempts=attempts,
-                               can_run=can_run, retry=retry, model=runs.MODEL, csrf=csrf)
+                               can_run=can_run, retry=retry, model=runs.MODEL, csrf=csrf,
+                               coding_jobs=coding_jobs, coding_enabled=coding_enabled,
+                               coding_repo=coding_repo, patch_digest=coding.digest)
 
     @app.post("/tasks/<int:task_id>/runs")
     def enqueue(task_id):
@@ -199,6 +212,57 @@ def create_app(database, army):
                 """, (task_id, version, retry_of))
         return redirect(url_for("detail", task_id=task_id), code=303)
 
+    @app.post("/tasks/<int:task_id>/coding")
+    def enqueue_coding(task_id):
+        if coding_repo is None:
+            abort(404)
+        conn = db()
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            current = conn.execute("""
+                SELECT b.version, b.approved_at, t.agent FROM briefs b
+                JOIN tasks t ON t.id=b.task_id WHERE b.task_id=? ORDER BY b.version DESC LIMIT 1
+            """, (task_id,)).fetchone()
+            if current is None:
+                abort(404)
+            if (current["agent"] != coding.AGENT or not current["approved_at"]
+                    or request.form.get("version", type=int) != current["version"]):
+                abort(409, description="Approve the latest feature-implementer brief before running it.")
+            if not conn.execute("SELECT 1 FROM coding_runs WHERE task_id=? AND version=?",
+                                (task_id, current["version"])).fetchone():
+                try:
+                    base = coding.clean_head(coding_repo)
+                except coding.CodingError as exc:
+                    abort(409, description=str(exc))
+                conn.execute("""
+                    INSERT INTO coding_runs(task_id, version, repository, base_sha, status)
+                    VALUES (?,?,?,?,'queued')
+                """, (task_id, current["version"], str(coding_repo), base))
+        return redirect(url_for("detail", task_id=task_id), code=303)
+
+    @app.post("/tasks/<int:task_id>/coding/<int:run_id>/apply")
+    def apply_coding(task_id, run_id):
+        if coding_repo is None:
+            abort(404)
+        conn = db()
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            job = conn.execute("SELECT * FROM coding_runs WHERE task_id=? AND id=?",
+                               (task_id, run_id)).fetchone()
+            if job is None:
+                abort(404)
+            if job["status"] != "applied":
+                latest = conn.execute("SELECT MAX(version) FROM briefs WHERE task_id=?", (task_id,)).fetchone()[0]
+                if job["status"] != "succeeded" or job["version"] != latest:
+                    abort(409, description="Only a completed patch for the current brief can be applied.")
+                try:
+                    coding.apply_patch(coding_repo, job, request.form.get("patch_digest"))
+                except coding.CodingError as exc:
+                    abort(409, description=str(exc))
+                conn.execute("UPDATE coding_runs SET status='applied', applied_at=CURRENT_TIMESTAMP WHERE id=?",
+                             (run_id,))
+        return redirect(url_for("detail", task_id=task_id), code=303)
+
     @app.post("/tasks/<int:task_id>/brief")
     def update(task_id):
         conn = db()
@@ -232,7 +296,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--army", required=True, type=Path, help="my-army checkout")
     parser.add_argument("--database", type=Path, required=True, help="SQLite file for this project")
+    parser.add_argument("--coding-repo", type=Path, help="Enable coding for this trusted Git repository")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
     os.umask(0o077)
-    create_app(args.database, args.army).run(host="127.0.0.1", port=args.port)
+    create_app(args.database, args.army, args.coding_repo).run(host="127.0.0.1", port=args.port)

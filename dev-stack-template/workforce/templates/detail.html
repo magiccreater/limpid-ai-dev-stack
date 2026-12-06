@@ -38,5 +38,32 @@ I confirm this title and brief can be sent to Parallel Search.</label>
 </article>
 {% endfor %}
 {% endif %}
+{% if coding_enabled or coding_jobs %}
+<h2>Coding runs</h2>
+{% if coding_enabled and versions[0].approved_at and not (coding_jobs and coding_jobs[0].version == versions[0].version) %}
+<p>Repository <code>{{ coding_repo }}</code></p>
+<form method="post" action="{{ url_for('enqueue_coding', task_id=task.id) }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ versions[0].version }}">
+<button>Run coding task</button></form>
+{% endif %}
+{% for job in coding_jobs %}
+<article>
+<h3>Brief version {{ job.version }} · {{ job.status|capitalize }}</h3>
+<p>Repository <code>{{ job.repository }}</code> · Base <code>{{ job.base_sha[:12] }}</code></p>
+{% if job.error %}<p>{{ job.error }}</p>{% endif %}
+{% if job.report %}<details id="coding-report-{{ job.id }}"><summary>Open kit report and reported tests</summary>
+<p class="body">{{ job.report }}</p></details>{% endif %}
+{% if job.patch %}<details id="coding-patch-{{ job.id }}"><summary>Review patch</summary>
+<p>Git verified that the patch applies to the base commit.</p>
+<pre class="body">{{ job.patch.decode('utf-8') }}</pre>
+{% if coding_enabled and job.status == 'succeeded' and job.version == versions[0].version and job.repository == coding_repo|string %}
+<form method="post" action="{{ url_for('apply_coding', task_id=task.id, run_id=job.id) }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="patch_digest" value="{{ patch_digest(job.patch) }}">
+<button>Apply and stage patch</button></form>
+{% endif %}</details>{% endif %}
+{% if job.applied_at %}<p>Applied {{ job.applied_at }} UTC</p>{% endif %}
+</article>
+{% endfor %}
+{% endif %}
 </div>
 {% endblock %}
