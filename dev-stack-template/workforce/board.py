@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS briefs (
 def create_app(database, army):
     agents = catalog(army)
     app = Flask(__name__)
-    app.config.update(MAX_CONTENT_LENGTH=65536, TRUSTED_HOSTS=["localhost", "127.0.0.1"])
+    # URL encoding can expand each Unicode character to 12 bytes, plus other fields.
+    app.config.update(MAX_CONTENT_LENGTH=128 * 1024, TRUSTED_HOSTS=["localhost", "127.0.0.1"])
     csrf = secrets.token_urlsafe(32)
     with sqlite3.connect(database) as conn:
         conn.executescript(SCHEMA)
@@ -84,7 +85,7 @@ def create_app(database, army):
         return response
 
     def field(key, limit):
-        value = request.form.get(key, "").strip()
+        value = request.form.get(key, "").replace("\r\n", "\n").strip()
         if not 0 < len(value) <= limit:
             abort(400, description=f"Invalid {key}.")
         return value

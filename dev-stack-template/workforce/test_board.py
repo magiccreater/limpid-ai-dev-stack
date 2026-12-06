@@ -40,6 +40,23 @@ class BoardTest(unittest.TestCase):
             self.assertIn(text, html)
         self.assertEqual(client.get("/").get_data(as_text=True).count('href="/tasks/1"'), 1)
 
+    def test_accepts_full_length_unicode_and_multiline_briefs(self):
+        brief = "研" * 8000
+        response = self.client.post("/tasks", data=dict(self.form, brief=brief))
+        self.assertEqual(response.status_code, 303)
+        url = response.location
+        self.assertIn(brief, self.client.get(url).get_data(as_text=True))
+
+        multiline = "Research\n" * 888 + "sources."
+        self.assertEqual(len(multiline), 8000)
+        fields = dict(csrf=self.form["csrf"], version=1, action="revise",
+                      brief=multiline.replace("\n", "\r\n"))
+        self.assertEqual(self.client.post(url + "/brief", data=fields).status_code, 303)
+        self.assertIn(multiline, self.client.get(url).get_data(as_text=True))
+
+        fields.update(version=2, brief="研" * 8001)
+        self.assertEqual(self.client.post(url + "/brief", data=fields).status_code, 400)
+
     def test_private_project_and_input_boundaries(self):
         self.assertEqual(self.client.post("/tasks", data=dict(self.form, csrf="bad")).status_code, 403)
         self.assertEqual(self.client.post("/tasks", data=dict(self.form, agent="missing")).status_code, 400)
