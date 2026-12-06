@@ -11,14 +11,20 @@ from uuid import UUID, uuid4
 from flask import Flask, abort, g, redirect, render_template, request, url_for
 import yaml
 
+import runs
+
+
+def read_agent(path):
+    header, metadata, body = path.read_text(encoding="utf-8").split("---\n", 2)
+    if header:
+        raise ValueError(f"Expected YAML front matter in {path}")
+    return yaml.safe_load(metadata), body
+
 
 def catalog(root):
     agents = {}
     for path in sorted((root / "agents").glob("**/*.md")):
-        header, metadata, _ = path.read_text(encoding="utf-8").split("---\n", 2)
-        if header:
-            raise ValueError(f"Expected YAML front matter in {path}")
-        spec = yaml.safe_load(metadata)
+        spec, _ = read_agent(path)
         name = spec["name"]
         if name in agents:
             raise ValueError(f"Duplicate agent {name} in {path}")
@@ -53,14 +59,12 @@ def create_app(database, army):
     app.config.update(MAX_CONTENT_LENGTH=128 * 1024, TRUSTED_HOSTS=["localhost", "127.0.0.1"])
     csrf = secrets.token_urlsafe(32)
     with sqlite3.connect(database) as conn:
-        conn.executescript(SCHEMA)
+        conn.executescript(SCHEMA + runs.SCHEMA)
     conn.close()
 
     def db():
         if "db" not in g:
-            g.db = sqlite3.connect(database)
-            g.db.row_factory = sqlite3.Row
-            g.db.execute("PRAGMA foreign_keys = ON")
+            g.db = runs.connect(database)
         return g.db
 
     @app.teardown_appcontext
@@ -92,8 +96,13 @@ def create_app(database, army):
 
     @app.get("/")
     def board():
-        tasks = db().execute("""
-            SELECT t.*, b.approved_at FROM tasks t JOIN briefs b ON t.id=b.task_id
+        conn = db()
+        with conn:
+            runs.expire(conn)
+        tasks = conn.execute("""
+            SELECT t.*, b.approved_at, r.status AS run_status
+            FROM tasks t JOIN briefs b ON t.id=b.task_id
+            LEFT JOIN research_runs r ON r.task_id=b.task_id AND r.version=b.version
             WHERE b.version=(SELECT MAX(version) FROM briefs WHERE task_id=t.id)
             ORDER BY t.id DESC
         """).fetchall()
@@ -133,7 +142,44 @@ def create_app(database, army):
             abort(404)
         versions = db().execute("SELECT * FROM briefs WHERE task_id=? ORDER BY version DESC",
                                 (task_id,)).fetchall()
-        return render_template("detail.html", task=task, versions=versions, csrf=csrf)
+        conn = db()
+        with conn:
+            runs.expire(conn)
+        attempts = conn.execute("SELECT * FROM research_runs WHERE task_id=? ORDER BY version DESC",
+                                (task_id,)).fetchall()
+        can_run = (task["agent"] == runs.AGENT and versions[0]["approved_at"]
+                   and not any(run["version"] == versions[0]["version"]
+                               or run["status"] in ("queued", "running") for run in attempts))
+        return render_template("detail.html", task=task, versions=versions, attempts=attempts,
+                               can_run=can_run, model=runs.MODEL, csrf=csrf)
+
+    @app.post("/tasks/<int:task_id>/runs")
+    def enqueue(task_id):
+        if request.form.get("public") != "yes":
+            abort(400, description="Confirm the brief is suitable for public web search.")
+        conn = db()
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            runs.expire(conn)
+            current = conn.execute("""
+                SELECT b.version, b.approved_at, t.agent FROM briefs b
+                JOIN tasks t ON t.id=b.task_id WHERE b.task_id=? ORDER BY b.version DESC LIMIT 1
+            """, (task_id,)).fetchone()
+            if current is None:
+                abort(404)
+            if (current["agent"] != runs.AGENT or not current["approved_at"]
+                    or request.form.get("version", type=int) != current["version"]):
+                abort(409, description="Run the current approved deep-researcher brief.")
+            existing = conn.execute("""
+                SELECT version FROM research_runs
+                WHERE task_id=? AND (version=? OR status IN ('queued', 'running'))
+            """, (task_id, current["version"])).fetchone()
+            if existing is None:
+                conn.execute("INSERT INTO research_runs(task_id, version, status) VALUES (?,?,'queued')",
+                             (task_id, current["version"]))
+            elif existing["version"] != current["version"]:
+                abort(409, description="Wait for the active research run to finish.")
+        return redirect(url_for("detail", task_id=task_id), code=303)
 
     @app.post("/tasks/<int:task_id>/brief")
     def update(task_id):

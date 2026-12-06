@@ -11,5 +11,5 @@
 <div class="board">{% for approved, label in [(false,'Draft'),(true,'Ready')] %}
 <section><h2>{{ label }}</h2>{% for task in tasks if (task.approved_at is not none) == approved %}
 <article><small>LIM-{{ task.id }}</small><h3><a href="{{ url_for('detail', task_id=task.id) }}">{{ task.title }}</a></h3>
-<span>{{ task.agent }}</span></article>{% else %}<p>No tasks</p>{% endfor %}</section>{% endfor %}</div>
+<span>{{ task.agent }}{% if task.run_status %} · {{ task.run_status|capitalize }}{% endif %}</span></article>{% else %}<p>No tasks</p>{% endfor %}</section>{% endfor %}</div>
 {% endblock %}

@@ -17,3 +17,6 @@ form { margin: 1rem 0; max-width: 44rem; gap: 1rem }
 input, select, textarea, button { font: inherit; border: 1px solid #879aa4; border-radius: .35rem; padding: .55rem; width: 100% }
 button { width: fit-content; background: #11516b; color: white; cursor: pointer; padding-inline: 1rem }
 summary { cursor: pointer; font-weight: 650 }
+
+.check { display: flex; align-items: baseline; gap: .5rem }
+.check input { width: auto }

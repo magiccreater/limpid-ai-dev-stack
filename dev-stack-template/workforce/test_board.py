@@ -1,9 +1,13 @@
+from concurrent.futures import ThreadPoolExecutor
 import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from board import create_app
+from research_worker import ResearchError, research, run_once
+import runs
 
 
 class BoardTest(unittest.TestCase):
@@ -14,6 +18,7 @@ class BoardTest(unittest.TestCase):
         agents = self.root / "agents/research"
         agents.mkdir(parents=True)
         (agents / "researcher.md").write_text("---\nname: researcher\narea: Research\n---\nRole")
+        (agents / "deep-researcher.md").write_text("---\nname: deep-researcher\narea: Research\n---\nRole")
         self.database = self.root / "board.db"
         self.client = create_app(self.database, self.root).test_client()
         self.form = self.new_form()
@@ -56,6 +61,71 @@ class BoardTest(unittest.TestCase):
 
         fields.update(version=2, brief="研" * 8001)
         self.assertEqual(self.client.post(url + "/brief", data=fields).status_code, 400)
+
+    def research_task(self):
+        return self.client.post("/tasks", data=dict(self.new_form(), agent=runs.AGENT)).location
+
+    def test_public_research_is_queued_once_and_attaches_a_report(self):
+        url = self.research_task()
+        fields = dict(csrf=self.form["csrf"], version=1, public="yes")
+        self.assertEqual(self.client.post(url + "/runs", data=fields).status_code, 409)
+        self.client.post(url + "/brief", data=dict(fields, action="approve"))
+        self.assertEqual(self.client.post(url + "/runs", data=dict(fields, public="")).status_code, 400)
+        for _ in range(2):
+            self.assertEqual(self.client.post(url + "/runs", data=fields).status_code, 303)
+        self.assertIn("Brief version 1 · Queued", self.client.get(url).get_data(as_text=True))
+
+        def perform(run):
+            self.assertIn("Brief version 1 · Running", self.client.get(url).get_data(as_text=True))
+            return research(run, "Research role", "search-key", "http://localhost/completions", "gateway-key")
+
+        with patch("research_worker.post_json", side_effect=[
+            {"results": [{"url": "https://example.org/evidence", "title": "Evidence", "excerpts": ["Example"]}]},
+            {"choices": [{"finish_reason": "stop", "message": {"content": "Findings [1]."}}]},
+        ]) as post:
+            self.assertTrue(run_once(self.database, perform))
+            self.assertFalse(run_once(self.database, perform))
+            payload = post.call_args.args[3]
+            self.assertEqual(payload["model"], "private-general")
+            self.assertTrue(payload["disable_fallbacks"])
+
+        restarted = create_app(self.database, self.root).test_client()
+        html = restarted.get(url).get_data(as_text=True)
+        self.assertIn("Brief version 1 · Succeeded", html)
+        self.assertIn("Findings [1].", html)
+        self.assertIn("https://example.org/evidence", html)
+
+    def test_run_claim_is_exclusive_and_expired_output_is_discarded(self):
+        url = self.research_task()
+        fields = dict(csrf=self.form["csrf"], version=1, public="yes")
+        self.client.post(url + "/brief", data=dict(fields, action="approve"))
+        self.client.post(url + "/runs", data=fields)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(runs.claim, [self.database, self.database]))
+        claimed = [run for run in results if run is not None]
+        self.assertEqual(len(claimed), 1)
+        with patch("runs.time.time", return_value=10**10):
+            runs.finish(self.database, claimed[0]["id"], report="Late output")
+        html = self.client.get(url).get_data(as_text=True)
+        self.assertIn("Brief version 1 · Failed", html)
+        self.assertIn("run deadline", html)
+        self.assertNotIn("Late output", html)
+
+    def test_gateway_error_is_visible_and_never_retried_elsewhere(self):
+        url = self.research_task()
+        fields = dict(csrf=self.form["csrf"], version=1, public="yes")
+        self.client.post(url + "/brief", data=dict(fields, action="approve"))
+        self.client.post(url + "/runs", data=fields)
+        with patch("research_worker.post_json", side_effect=[
+            {"results": [{"url": "https://example.org/evidence", "title": "Evidence", "excerpts": ["Example"]}]},
+            ResearchError("LiteLLM private-general returned HTTP 503."),
+        ]) as post:
+            self.assertTrue(run_once(self.database, lambda run: research(
+                run, "Research role", "search-key", "http://localhost/completions", "gateway-key"
+            )))
+            self.assertEqual(post.call_count, 2)
+        self.assertIn("LiteLLM private-general returned HTTP 503.",
+                      self.client.get(url).get_data(as_text=True))
 
     def test_private_project_and_input_boundaries(self):
         self.assertEqual(self.client.post("/tasks", data=dict(self.form, csrf="bad")).status_code, 403)
