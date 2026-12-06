@@ -12,4 +12,22 @@
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ versions[0].version }}">
 <label>New draft<textarea name="brief" required maxlength="8000" rows="5">{{ versions[0].body }}</textarea></label>
 <button name="action" value="revise">Save revision</button></form></details>
+{% if can_run or attempts %}
+<h2>Research runs</h2>
+{% if can_run %}
+<form method="post" action="{{ url_for('enqueue', task_id=task.id) }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ versions[0].version }}">
+<label class="check"><input type="checkbox" name="public" value="yes" required>
+I confirm this title and brief can be sent to Parallel Search.</label>
+<button>Run with {{ model }}</button></form>
+{% endif %}
+{% for run in attempts %}
+<article><h3>Brief version {{ run.version }} · {{ run.status|capitalize }}</h3>
+<p>{{ model }} · Queued {{ run.created_at }} UTC</p>
+{% if run.status in ('queued', 'running') %}<p><a href="{{ url_for('detail', task_id=task.id) }}">Refresh status</a></p>{% endif %}
+{% if run.error %}<p>{{ run.error }}</p>{% endif %}
+{% if run.report %}<details><summary>Open cited report</summary><p class="body">{{ run.report }}</p></details>{% endif %}
+</article>
+{% endfor %}
+{% endif %}
 {% endblock %}
