@@ -36,4 +36,6 @@ echo "==> [3/4] Installer tests..."
 echo "==> [4/4] Stack tests (shared package, configs, gateway)..."
 (cd "${REPO_ROOT}/dev-stack-template" && uv run --project shared --extra test python -m unittest discover -s tests -v)
 
+
+(cd "${REPO_ROOT}/dev-stack-template/workforce" && uv run python -m unittest -v test_board)
 echo "==> All pre-merge checks passed successfully!"

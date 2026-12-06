@@ -36,3 +36,5 @@ limit guard spending.
 Tests: `python3 -m unittest discover -s tests` (installer) and `just test` inside the stack
 (unit tests plus LiteLLM against fake Bedrock and OpenRouter). CI runs both, plus ShellCheck
 and cfn-lint.
+
+Local Workforce prototype: [project board setup](dev-stack-template/workforce/README.md).

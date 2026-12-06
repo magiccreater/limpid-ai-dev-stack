@@ -41,3 +41,7 @@ jobs:
       - name: Stack tests (shared package, configs, gateway)
         working-directory: dev-stack-template
         run: uv run --project shared --extra test python -m unittest discover -s tests -v
+
+      - name: Workforce project board tests
+        working-directory: dev-stack-template/workforce
+        run: uv run python -m unittest -v test_board
