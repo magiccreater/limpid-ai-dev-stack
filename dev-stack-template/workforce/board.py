@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 import secrets
-import sqlite3
+from contextlib import closing
 from uuid import UUID, uuid4
 
 from flask import Flask, abort, g, redirect, render_template, request, url_for
@@ -58,9 +58,9 @@ def create_app(database, army):
     # URL encoding can expand each Unicode character to 12 bytes, plus other fields.
     app.config.update(MAX_CONTENT_LENGTH=128 * 1024, TRUSTED_HOSTS=["localhost", "127.0.0.1"])
     csrf = secrets.token_urlsafe(32)
-    with sqlite3.connect(database) as conn:
-        conn.executescript(SCHEMA + runs.SCHEMA)
-    conn.close()
+    with closing(runs.connect(database)) as conn:
+        conn.executescript(SCHEMA)
+        runs.initialize(conn)
 
     def db():
         if "db" not in g:
@@ -100,9 +100,11 @@ def create_app(database, army):
         with conn:
             runs.expire(conn)
         tasks = conn.execute("""
-            SELECT t.*, b.approved_at, r.status AS run_status
+            SELECT t.*, b.approved_at, r.status AS run_status, r.version AS run_version, r.created_at, r.started_at
             FROM tasks t JOIN briefs b ON t.id=b.task_id
-            LEFT JOIN research_runs r ON r.task_id=b.task_id AND r.version=b.version
+            LEFT JOIN research_runs r ON r.id=(
+                SELECT id FROM research_runs WHERE task_id=b.task_id ORDER BY id DESC LIMIT 1
+            )
             WHERE b.version=(SELECT MAX(version) FROM briefs WHERE task_id=t.id)
             ORDER BY t.id DESC
         """).fetchall()
@@ -145,13 +147,16 @@ def create_app(database, army):
         conn = db()
         with conn:
             runs.expire(conn)
-        attempts = conn.execute("SELECT * FROM research_runs WHERE task_id=? ORDER BY version DESC",
+        attempts = conn.execute("SELECT * FROM research_runs WHERE task_id=? ORDER BY id DESC",
                                 (task_id,)).fetchall()
         can_run = (task["agent"] == runs.AGENT and versions[0]["approved_at"]
                    and not any(run["version"] == versions[0]["version"]
                                or run["status"] in ("queued", "running") for run in attempts))
+        retry = attempts[0] if (attempts and attempts[0]["status"] == "failed"
+                                and attempts[0]["version"] == versions[0]["version"]
+                                and versions[0]["approved_at"]) else None
         return render_template("detail.html", task=task, versions=versions, attempts=attempts,
-                               can_run=can_run, model=runs.MODEL, csrf=csrf)
+                               can_run=can_run, retry=retry, model=runs.MODEL, csrf=csrf)
 
     @app.post("/tasks/<int:task_id>/runs")
     def enqueue(task_id):
@@ -170,15 +175,28 @@ def create_app(database, army):
             if (current["agent"] != runs.AGENT or not current["approved_at"]
                     or request.form.get("version", type=int) != current["version"]):
                 abort(409, description="Run the current approved deep-researcher brief.")
-            existing = conn.execute("""
-                SELECT version FROM research_runs
-                WHERE task_id=? AND (version=? OR status IN ('queued', 'running'))
-            """, (task_id, current["version"])).fetchone()
-            if existing is None:
-                conn.execute("INSERT INTO research_runs(task_id, version, status) VALUES (?,?,'queued')",
-                             (task_id, current["version"]))
-            elif existing["version"] != current["version"]:
-                abort(409, description="Wait for the active research run to finish.")
+            retry_of = request.form.get("retry_of", type=int)
+            if "retry_of" in request.form and retry_of is None:
+                abort(400, description="Invalid retry request.")
+            attempts = conn.execute("""
+                SELECT id, version, status, retry_of FROM research_runs
+                WHERE task_id=? ORDER BY id DESC
+            """, (task_id,)).fetchall()
+            version = current["version"]
+            if retry_of is None:
+                handled = any(run["version"] == version for run in attempts)
+            else:
+                handled = any(run["version"] == version and run["retry_of"] == retry_of for run in attempts)
+                if not handled and (not attempts or attempts[0]["id"] != retry_of
+                                    or attempts[0]["version"] != version
+                                    or attempts[0]["status"] != "failed"):
+                    abort(409, description="Only the latest failed attempt for this brief can be retried.")
+            if not handled:
+                if any(run["status"] in ("queued", "running") for run in attempts):
+                    abort(409, description="Wait for the active research run to finish.")
+                conn.execute("""
+                    INSERT INTO research_runs(task_id, version, retry_of, status) VALUES (?,?,?,'queued')
+                """, (task_id, version, retry_of))
         return redirect(url_for("detail", task_id=task_id), code=303)
 
     @app.post("/tasks/<int:task_id>/brief")

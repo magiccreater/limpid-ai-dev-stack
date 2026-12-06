@@ -21,6 +21,6 @@ Use the existing loopback LiteLLM gateway with the Bedrock-backed `private-gener
 uv run --env-file ~/dev-stack/.env python research_worker.py --army ~/projects/my-army --database ~/.local/share/limpid-workforce/project.sqlite
 ```
 
-Create a task whose title is a useful public search query, assign deep-researcher, and approve its brief. The Run form asks you to confirm that the title and brief can be shared with Parallel Search. Refresh the task to view status and open the cited report. The worker uses the selected agent's instructions and skills with a fixed search-and-summarize flow. It sends the search excerpts to LiteLLM and requests one completion with gateway fallbacks disabled.
+Create a task whose title is a useful public search query, assign deep-researcher, and approve its brief. The Run form asks you to confirm that the title and brief can be shared with Parallel Search. The board and task page update status automatically. Open the cited report once the run succeeds. The worker uses the selected agent's instructions and skills with a fixed search-and-summarize flow. It sends the search excerpts to LiteLLM and requests one completion with gateway fallbacks disabled.
 
-Each approved brief version can be queued once. An interrupted run expires after five minutes. To submit revised instructions after a failed attempt, save and approve a new brief version. The report and status live in the project database.
+An interrupted run expires after five minutes. Retry the latest failed attempt to execute the same approved brief. Each attempt and its result stay in the project database. For changed instructions, save and approve a new brief version.

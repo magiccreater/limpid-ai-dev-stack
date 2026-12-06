@@ -127,6 +127,65 @@ class BoardTest(unittest.TestCase):
         self.assertIn("LiteLLM private-general returned HTTP 503.",
                       self.client.get(url).get_data(as_text=True))
 
+    def test_retry_reuses_approved_brief_and_retains_each_attempt(self):
+        url = self.research_task()
+        fields = dict(csrf=self.form["csrf"], version=1, public="yes")
+        self.client.post(url + "/brief", data=dict(fields, action="approve"))
+        self.client.post(url + "/runs", data=fields)
+        self.assertEqual(self.client.post(url + "/runs", data=dict(fields, retry_of=1)).status_code, 409)
+        failed = runs.claim(self.database)
+        runs.finish(self.database, failed["id"], error="Gateway unavailable")
+
+        retry = dict(fields, retry_of=failed["id"])
+        self.assertEqual(self.client.post(url + "/runs", data=retry).status_code, 303)
+        self.assertEqual(self.client.post(url + "/runs", data=retry).status_code, 303)
+        attempt = runs.claim(self.database)
+        self.assertNotEqual(attempt["id"], failed["id"])
+        self.assertEqual(attempt["body"], failed["body"])
+        self.assertIsNone(runs.claim(self.database))
+        runs.finish(self.database, attempt["id"], report="Recovered [1].")
+
+        detail = self.client.get(url).get_data(as_text=True)
+        for fragment in ["Gateway unavailable", "Recovered [1].", "Retry of run 1", "Run 2"]:
+            self.assertIn(fragment, detail)
+        board = self.client.get("/").get_data(as_text=True)
+        self.assertEqual(board.count('href="/tasks/1"'), 1)
+        self.assertIn("Succeeded · Brief v1", board)
+
+        self.client.post(url + "/brief", data=dict(fields, action="revise", brief="New brief"))
+        self.assertEqual(self.client.post(url + "/runs", data=retry).status_code, 409)
+
+    def test_upgrades_existing_runs_and_preserves_retry_history(self):
+        url = self.research_task()
+        fields = dict(csrf=self.form["csrf"], version=1, public="yes")
+        self.client.post(url + "/brief", data=dict(fields, action="approve"))
+        with runs.connect(self.database) as conn:
+            conn.executescript("""
+                DROP TABLE research_runs;
+                CREATE TABLE research_runs (
+                    id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, version INTEGER NOT NULL,
+                    status TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    lease_until INTEGER, report TEXT, error TEXT, UNIQUE(task_id, version),
+                    FOREIGN KEY(task_id, version) REFERENCES briefs(task_id, version)
+                );
+                CREATE UNIQUE INDEX active_research_per_task
+                ON research_runs(task_id) WHERE status IN ('queued', 'running');
+                INSERT INTO research_runs (id, task_id, version, status, error)
+                VALUES (17, 1, 1, 'failed', 'Original failure');
+            """)
+        upgraded = create_app(self.database, self.root).test_client()
+        detail = upgraded.get(url).get_data(as_text=True)
+        self.assertIn("Original failure", detail)
+        csrf = re.search(r'name="csrf" value="([^"]+)"', detail).group(1)
+        self.assertEqual(upgraded.post(url + "/runs",
+                         data=dict(fields, csrf=csrf, retry_of=17)).status_code, 303)
+        self.assertEqual(runs.claim(self.database)["id"], 18)
+        runs.finish(self.database, 18, report="Migrated result [1].")
+        restarted = create_app(self.database, self.root).test_client()
+        detail = restarted.get(url).get_data(as_text=True)
+        self.assertIn("Original failure", detail)
+        self.assertIn("Migrated result [1].", detail)
+
     def test_private_project_and_input_boundaries(self):
         self.assertEqual(self.client.post("/tasks", data=dict(self.form, csrf="bad")).status_code, 403)
         self.assertEqual(self.client.post("/tasks", data=dict(self.form, agent="missing")).status_code, 400)
