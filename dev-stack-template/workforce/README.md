@@ -9,7 +9,9 @@ mkdir -p ~/.local/share/limpid-workforce
 uv run python board.py --army ~/projects/my-army --database ~/.local/share/limpid-workforce/project.sqlite
 ```
 
-Open http://127.0.0.1:8765. Each database file represents one project. Use the same file on restart. Store it outside the code checkout. To open the same board from another computer with SSH access, forward port 8765 to the worker's loopback interface. Phone clients need an equivalent private tunnel. This prototype relies on local host access and has no internet-facing authentication.
+Open http://127.0.0.1:8765 as your starting page. **Tasks** opens the Workforce board. **Models & Keys** opens the local LiteLLM Admin UI in a new tab at http://127.0.0.1:4000/ui. Start LiteLLM with its database available and sign in with your LiteLLM account.
+
+Each database file represents one project. Use the same file on restart. Store it outside the code checkout. To open the same board from another computer with SSH access, forward port 8765 to the worker's loopback interface. Forward port 4000 as well to use the Models & Keys link. Phone clients need an equivalent private tunnel. This prototype relies on local host access and has no internet-facing authentication.
 
 Run the workflow tests with `uv run python -m unittest -v test_board`.
 

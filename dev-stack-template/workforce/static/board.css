@@ -1,7 +1,19 @@
 * { box-sizing: border-box }
 body { margin: 0; font: 1rem/1.55 Inter, system-ui, sans-serif; color: #172b38; background: #f6f8fa }
-header { padding: 1rem max(5vw, 1rem); background: #173749 }
-header a { color: white; font-weight: 700; text-decoration: none }
+header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem clamp(1rem, 4vw, 3rem);
+  padding: .75rem max(5vw, 1rem);
+  background: #173749;
+}
+header a { color: white; text-decoration: none }
+header .brand { font-weight: 700 }
+header nav { display: flex; flex-wrap: wrap; gap: .25rem }
+header nav a { padding: .4rem .7rem; border-radius: .35rem }
+header nav a:hover, header nav a[aria-current="page"] { background: #2c4e60 }
+header a:focus-visible { outline: 2px solid #fff; outline-offset: 2px }
 main { width: min(68rem, 92%); margin: 2rem auto }
 h1 { font-size: clamp(2rem, 5vw, 3rem); line-height: 1.12; overflow-wrap: anywhere }
 a { color: #145777 }
