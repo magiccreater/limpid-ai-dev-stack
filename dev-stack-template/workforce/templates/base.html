@@ -2,4 +2,14 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{% block title %}Project board{% endblock %} · Limpid AI Workforce</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='board.css') }}"><script src="{{ url_for('static', filename='run-status.js') }}" defer></script></head>
-<body><header><a href="/">Limpid AI Workforce</a></header><main>{% block content %}{% endblock %}</main></body></html>
+<body>
+<header>
+  <a class="brand" href="{{ url_for('board') }}">Limpid AI Workforce</a>
+  <nav aria-label="Workforce">
+    <a href="{{ url_for('board') }}"{% if request.endpoint == 'board' %} aria-current="page"{% endif %}>Tasks</a>
+    <a href="http://127.0.0.1:4000/ui" target="_blank" rel="noopener noreferrer"
+       aria-label="Models &amp; Keys (opens in a new tab)">Models &amp; Keys</a>
+  </nav>
+</header>
+<main>{% block content %}{% endblock %}</main>
+</body></html>

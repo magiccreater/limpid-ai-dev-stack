@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ task.title }}{% endblock %}
 {% block content %}
-<a href="/">Project board</a><p>LIM-{{ task.id }} · {{ 'Ready' if versions[0].approved_at else 'Draft' }}</p>
+<p>LIM-{{ task.id }} · {{ 'Ready' if versions[0].approved_at else 'Draft' }}</p>
 <h1>{{ task.title }}</h1><p>Assigned to <strong>{{ task.agent }}</strong></p>
 <h2>Brief history</h2>{% for v in versions %}<article><strong>Version {{ v.version }}</strong>
 <span>{{ ('Approved · ' ~ v.approved_at ~ ' UTC') if v.approved_at else 'Draft' }}</span><p class="body">{{ v.body }}</p></article>{% endfor %}
