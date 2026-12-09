@@ -12,6 +12,8 @@ from flask import Flask, abort, g, redirect, render_template, request, url_for
 import yaml
 
 import coding
+import comparisons
+from open_webui_bridge import MODELS as WEBUI_MODELS, create_bridge
 import runs
 
 
@@ -53,15 +55,16 @@ CREATE TABLE IF NOT EXISTS briefs (
 """
 
 
-def create_app(database, army, coding_repo=None):
+def create_app(database, army, coding_repo=None, open_webui_key=None):
     coding_repo = coding_repo.resolve(strict=True) if coding_repo else None
     agents = catalog(army)
     app = Flask(__name__)
+    app.register_blueprint(create_bridge(database, open_webui_key))
     # URL encoding can expand each Unicode character to 12 bytes, plus other fields.
     app.config.update(MAX_CONTENT_LENGTH=128 * 1024, TRUSTED_HOSTS=["localhost", "127.0.0.1"])
     csrf = secrets.token_urlsafe(32)
     with closing(runs.connect(database)) as conn:
-        conn.executescript(SCHEMA + coding.SCHEMA)
+        conn.executescript(SCHEMA + coding.SCHEMA + comparisons.SCHEMA)
         runs.initialize(conn)
 
     def db():
@@ -76,7 +79,7 @@ def create_app(database, army, coding_repo=None):
 
     @app.before_request
     def check_form():
-        if request.method == "POST" and not secrets.compare_digest(
+        if request.method == "POST" and request.blueprint != "open_webui" and not secrets.compare_digest(
             request.form.get("csrf", "").encode(), csrf.encode()
         ):
             abort(403)
@@ -155,6 +158,7 @@ def create_app(database, army, coding_repo=None):
         with conn:
             runs.expire(conn)
             coding.expire(conn)
+            comparisons.expire(conn)
         attempts = conn.execute("SELECT * FROM research_runs WHERE task_id=? ORDER BY id DESC",
                                 (task_id,)).fetchall()
         can_run = (task["agent"] == runs.AGENT and versions[0]["approved_at"]
@@ -169,7 +173,9 @@ def create_app(database, army, coding_repo=None):
         return render_template("detail.html", task=task, versions=versions, attempts=attempts,
                                can_run=can_run, retry=retry, model=runs.MODEL, csrf=csrf,
                                coding_jobs=coding_jobs, coding_enabled=coding_enabled,
-                               coding_repo=coding_repo, patch_digest=coding.digest)
+                               coding_repo=coding_repo, patch_digest=coding.digest,
+                               comparisons=comparisons.for_task(conn, task_id),
+                               comparison_models=comparisons.MODELS, webui_models=",".join(WEBUI_MODELS))
 
     @app.post("/tasks/<int:task_id>/runs")
     def enqueue(task_id):
@@ -210,6 +216,42 @@ def create_app(database, army, coding_repo=None):
                 conn.execute("""
                     INSERT INTO research_runs(task_id, version, retry_of, status) VALUES (?,?,?,'queued')
                 """, (task_id, version, retry_of))
+        return redirect(url_for("detail", task_id=task_id), code=303)
+
+    @app.post("/tasks/<int:task_id>/comparisons")
+    def enqueue_comparison(task_id):
+        if request.form.get("public") != "yes":
+            abort(400, description="Confirm the brief is suitable for public web search.")
+        conn = db()
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            current = conn.execute("""
+                SELECT b.version, b.approved_at, t.agent FROM briefs b
+                JOIN tasks t ON t.id=b.task_id WHERE b.task_id=? ORDER BY b.version DESC LIMIT 1
+            """, (task_id,)).fetchone()
+            if current is None:
+                abort(404)
+            if (current["agent"] != runs.AGENT or not current["approved_at"]
+                    or current["version"] != request.form.get("version", type=int)):
+                abort(409, description="Approve the latest deep-researcher brief before comparing models.")
+            conn.execute("""
+                INSERT INTO comparisons(task_id, version) VALUES (?,?)
+                ON CONFLICT(task_id, version) DO NOTHING
+            """, (task_id, current["version"]))
+        return redirect(url_for("detail", task_id=task_id), code=303)
+
+    @app.post("/tasks/<int:task_id>/comparisons/<int:comparison_id>/verdict")
+    def comparison_verdict(task_id, comparison_id):
+        verdict = request.form.get("verdict")
+        if verdict not in (*comparisons.MODELS, "tie"):
+            abort(400, description="Choose a route or a tie.")
+        conn = db()
+        with conn:
+            if not conn.execute("""
+                UPDATE comparisons SET verdict=?, reason=?
+                WHERE id=? AND task_id=? AND status='succeeded'
+            """, (verdict, field("reason", 1000), comparison_id, task_id)).rowcount:
+                abort(409, description="Wait for both reports before saving a verdict.")
         return redirect(url_for("detail", task_id=task_id), code=303)
 
     @app.post("/tasks/<int:task_id>/coding")
@@ -300,4 +342,4 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
     os.umask(0o077)
-    create_app(args.database, args.army, args.coding_repo).run(host="127.0.0.1", port=args.port)
+    create_app(args.database, args.army, args.coding_repo, os.environ.get("WORKFORCE_OPEN_WEBUI_KEY")).run(host="127.0.0.1", port=args.port)

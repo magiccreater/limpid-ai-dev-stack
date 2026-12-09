@@ -1,5 +1,6 @@
 """Run approved public research briefs using Parallel Search and LiteLLM."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from board import read_agent
+import comparisons
 import runs
 
 
@@ -76,10 +78,9 @@ def collect_sources(title, brief, key):
     return sources
 
 
-def research(run, instructions, parallel_key, endpoint, gateway_key):
-    sources = collect_sources(run["title"], run["body"], parallel_key)
-    answer = post_json("LiteLLM private-general", endpoint, {"Authorization": f"Bearer {gateway_key}"}, {
-        "model": runs.MODEL,
+def write_report(brief, instructions, sources, route, endpoint, gateway_key):
+    answer = post_json(f"LiteLLM {route}", endpoint, {"Authorization": f"Bearer {gateway_key}"}, {
+        "model": route,
         "max_tokens": 2000,
         "disable_fallbacks": True,
         "messages": [
@@ -92,11 +93,11 @@ Return only the report text, with at least one numbered citation.
 The application will append verified source URLs. Do not write a separate source list.
 """},
             {"role": "user", "content": json.dumps({
-                "brief": run["body"],
+                "brief": brief,
                 "evidence": [{k: v for k, v in source.items() if k != "url"} for source in sources],
             }, ensure_ascii=False)},
         ],
-    }, 90)
+    }, 150)
     choice = answer["choices"][0]
     if choice.get("finish_reason") != "stop":
         raise ResearchError("The model did not finish the report.")
@@ -108,7 +109,43 @@ The application will append verified source URLs. Do not write a separate source
         raise ResearchError("The report did not cite the retrieved sources correctly.")
     citations = [f"[{source['id']}] {source['title']} — {source['url']}"
                  for source in sources if source["id"] in cited]
-    return report.strip() + "\n\nSources\n" + "\n".join(citations)
+    model = answer.get("model")
+    result = report.strip() + "\n\nSources\n" + "\n".join(citations)
+    return result, model if isinstance(model, str) else None
+
+
+def research(run, instructions, parallel_key, endpoint, gateway_key):
+    sources = collect_sources(run["title"], run["body"], parallel_key)
+    return write_report(run["body"], instructions, sources, runs.MODEL, endpoint, gateway_key)[0]
+
+
+def run_comparison(database, instructions, search, write):
+    job = comparisons.claim(database)
+    if job is None:
+        return False
+    unexpected = (KeyError, ValueError, IndexError, TypeError, AttributeError)
+    try:
+        evidence = search(job["title"], job["body"])
+    except (ResearchError, *unexpected) as exc:
+        reason = str(exc) if isinstance(exc, ResearchError) else "Search returned an unexpected response."
+        comparisons.finish(database, job["id"], error=reason)
+        return True
+    if not comparisons.save_evidence(database, job["id"], evidence):
+        return True
+
+    def compare(route):
+        try:
+            report, model = write(job["body"], instructions, evidence, route)
+        except (ResearchError, *unexpected) as exc:
+            reason = str(exc) if isinstance(exc, ResearchError) else "The gateway returned an unexpected response."
+            comparisons.save_candidate(database, job["id"], route, error=reason)
+        else:
+            comparisons.save_candidate(database, job["id"], route, report=report, model=model)
+
+    with ThreadPoolExecutor(max_workers=len(comparisons.MODELS)) as pool:
+        list(pool.map(compare, comparisons.MODELS))
+    comparisons.finish(database, job["id"])
+    return True
 
 
 def run_once(database, research_report):
@@ -147,12 +184,22 @@ def main():
     def perform(run):
         return research(run, instructions, parallel_key, endpoint, gateway_key)
 
+    def compare():
+        return run_comparison(
+            args.database, instructions,
+            lambda title, brief: collect_sources(title, brief, parallel_key),
+            lambda brief, role, sources, route: write_report(brief, role, sources, route, endpoint, gateway_key),
+        )
+
     if args.once:
-        run_once(args.database, perform)
+        if not run_once(args.database, perform):
+            compare()
     else:
         print("Waiting for approved public research briefs.", file=sys.stderr)
         while True:
-            if not run_once(args.database, perform):
+            ran_research = run_once(args.database, perform)
+            ran_comparison = compare()
+            if not (ran_research or ran_comparison):
                 time.sleep(2)
 
 

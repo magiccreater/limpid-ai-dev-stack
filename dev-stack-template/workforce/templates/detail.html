@@ -38,6 +38,44 @@ I confirm this title and brief can be sent to Parallel Search.</label>
 </article>
 {% endfor %}
 {% endif %}
+{% if task.agent == 'deep-researcher' and (versions[0].approved_at or comparisons) %}
+<h2>Model comparisons</h2>
+{% if versions[0].approved_at and not (comparisons and comparisons[0].version == versions[0].version) %}
+<form method="post" action="{{ url_for('enqueue_comparison', task_id=task.id) }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ versions[0].version }}">
+<label class="check"><input type="checkbox" name="public" value="yes" required>
+Share this title and brief with Parallel Search for the comparison.</label>
+<button>Compare models</button></form>
+{% endif %}
+{% for comparison in comparisons %}
+<article>
+<h3>Comparison for brief v{{ comparison.version }} · {{ comparison.status|capitalize }}</h3>
+{% if comparison.error %}<p>{{ comparison.error }}</p>{% endif %}
+{% for route in comparison_models %}
+{% set candidate = comparison.candidates.get(route) %}
+<p><strong>{{ route }}</strong> ·
+{% if candidate %}{{ candidate.error or candidate.model or 'Report available' }}
+{% elif comparison.status in ('queued', 'running') %}Waiting for report
+{% else %}No report{% endif %}</p>
+{% endfor %}
+{% if comparison.candidates %}
+<p><a href="http://127.0.0.1:8767/?models={{ webui_models }}&amp;q=LIM-{{ task.id }}-V{{ comparison.version }}"
+target="_blank" rel="noopener noreferrer">Open side-by-side in Open WebUI</a>.
+Send the prefilled ID <code>LIM-{{ task.id }}-V{{ comparison.version }}</code> to load the reports.</p>
+{% endif %}
+{% if comparison.status == 'succeeded' %}
+<form method="post" action="{{ url_for('comparison_verdict', task_id=task.id, comparison_id=comparison.id) }}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Preference<select name="verdict" required><option value="">Choose one</option>
+{% for choice in comparison_models + ('tie',) %}
+<option value="{{ choice }}"{% if comparison.verdict == choice %} selected{% endif %}>{{ 'Tie' if choice == 'tie' else choice }}</option>
+{% endfor %}</select></label>
+<label>Reason<textarea name="reason" required maxlength="1000" rows="3">{{ comparison.reason or '' }}</textarea></label>
+<button>Save verdict</button></form>
+{% endif %}
+</article>
+{% endfor %}
+{% endif %}
 {% if coding_enabled or coding_jobs %}
 <h2>Coding runs</h2>
 {% if coding_enabled and versions[0].approved_at and not (coding_jobs and coding_jobs[0].version == versions[0].version) %}
