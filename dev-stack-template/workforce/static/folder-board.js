@@ -12,14 +12,17 @@ function element(tag, text, attributes = {}) {
   return item;
 }
 
-const launch = element('button', 'Task board', {id: 'wf-launch', type: 'button', hidden: ''});
+const launch = element('button', 'Task boards', {id: 'wf-launch', type: 'button', hidden: ''});
 const dialog = element('dialog', '', {id: 'wf-board', 'aria-labelledby': 'wf-project-title'});
 const heading = element('h2', 'Task board', {id: 'wf-project-title'});
 const close = element('button', 'Close', {type: 'button', autofocus: ''});
+const projects = element('button', 'All projects', {type: 'button', hidden: ''});
+const buttons = element('div', '', {class: 'wf-header-actions'});
+buttons.append(projects, close);
 const header = element('header');
 const notice = element('p', '', {role: 'status', id: 'wf-notice'});
 const content = element('div', '', {id: 'wf-content'});
-header.append(heading, close);
+header.append(heading, buttons);
 dialog.append(header, notice, content);
 document.body.append(launch, dialog);
 
@@ -31,8 +34,10 @@ function folderId() {
 
 function syncRoute() {
   const id = folderId();
-  launch.hidden = !id || !localStorage.getItem('token');
-  if (dialog.open && id !== activeView?.folder) dialog.close();
+  launch.hidden = !localStorage.getItem('token') || location.pathname.startsWith('/auth');
+  const label = id ? 'Task board' : 'Task boards';
+  if (launch.textContent !== label) launch.textContent = label;
+  if (dialog.open && (launch.hidden || location.pathname !== activeView?.pathname)) dialog.close();
 }
 
 // Open WebUI uses client-side navigation. Also handle back/forward and sign-out.
@@ -48,22 +53,56 @@ dialog.addEventListener('close', () => {
   activeView = undefined;
   launch.focus();
 });
-launch.addEventListener('click', () => {
-  const folder = folderId();
-  if (!folder || dialog.open) return;
-  const view = {folder, controller: new AbortController(), busy: false};
-  activeView = view;
-  heading.textContent = 'Task board';
-  content.replaceChildren();
-  notice.textContent = 'Loading tasks…';
-  dialog.showModal();
-  refresh(view).catch((error) => showError(view, error));
-});
+launch.addEventListener('click', () => openView(folderId()));
+projects.addEventListener('click', () => openView());
 
-async function request(view, path = '', method = 'GET', body) {
+function openView(folder) {
+  activeView?.controller.abort();
+  const view = {folder, pathname: location.pathname, controller: new AbortController(), busy: false};
+  activeView = view;
+  heading.textContent = folder ? 'Task board' : 'Task boards';
+  projects.hidden = !folder;
+  content.replaceChildren();
+  notice.textContent = folder ? 'Loading tasks…' : 'Loading projects…';
+  if (!dialog.open) dialog.showModal();
+  const load = folder ? refresh(view) : showProjects(view);
+  load.catch((error) => showError(view, error));
+}
+
+async function showProjects(view) {
+  const folders = await fetchJson(view, '/api/v1/folders/');
+  if (view !== activeView || view.controller.signal.aborted) return;
+  notice.textContent = folders.length ? '' : 'Create a folder in the Open WebUI sidebar, then open Task boards again.';
+  if (!folders.length) return;
+  const list = element('ul', '', {class: 'wf-projects', 'aria-label': 'Project folders'});
+  const byId = new Map(folders.map((folder) => [folder.id, folder]));
+  for (const folder of folders) {
+    const names = [folder.name];
+    const seen = new Set([folder.id]);
+    let parent = byId.get(folder.parent_id);
+    while (parent && !seen.has(parent.id)) {
+      names.unshift(parent.name);
+      seen.add(parent.id);
+      parent = byId.get(parent.parent_id);
+    }
+    const item = element('li');
+    const button = element('button', names.join(' / '), {type: 'button'});
+    button.addEventListener('click', () => openView(folder.id));
+    item.append(button);
+    list.append(item);
+  }
+  content.replaceChildren(list);
+  list.querySelector('button')?.focus();
+}
+
+function request(view, path = '', method = 'GET', body) {
+  return fetchJson(view, `/api/v1/workforce/folders/${encodeURIComponent(view.folder)}${path}`, method, body);
+}
+
+async function fetchJson(view, url, method = 'GET', body) {
   const token = localStorage.getItem('token');
   if (!token) throw new Error('Sign in to open the task board.');
-  const response = await fetch(`/api/v1/workforce/folders/${encodeURIComponent(view.folder)}${path}`, {
+  const response = await fetch(url, {
     method,
     headers: {Authorization: `Bearer ${token}`, ...(body && {'Content-Type': 'application/json'})},
     body: body ? JSON.stringify(body) : undefined,
@@ -84,7 +123,8 @@ function showError(view, error) {
 async function refresh(view, message = '') {
   const data = await request(view);
   if (view !== activeView || view.controller.signal.aborted) return;
-  heading.textContent = `${data.folder} · Task board`;
+  const title = `${data.folder} · Task board`;
+  if (heading.textContent !== title) heading.textContent = title;
   render(view, data);
   notice.textContent = message;
 }

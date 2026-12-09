@@ -66,8 +66,9 @@ If connecting manually in Open WebUI, use `http://127.0.0.1:8765/open-webui/v1` 
 
 ## Task boards in Open WebUI folders
 
-Sign in as the local Open WebUI administrator, open or create a folder, then select
-**Task board**. Each folder has its own **To Do**, **In Progress**, **Review** and
+Sign in as the local Open WebUI administrator and select **Task boards** to
+choose a folder. When you're already viewing a folder, **Task board** opens it
+directly. Create a folder in the sidebar if you need a new project. Each folder has its own **To Do**, **In Progress**, **Review** and
 **Done** columns. Create a task or add an existing unfiled Workforce task, then
 use its status selector to move it. Cards are filed by folder ID, so renaming the
 folder keeps its board. Nested folders have separate boards.
