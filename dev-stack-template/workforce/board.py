@@ -1,7 +1,5 @@
 """Single-owner local project board."""
 import argparse
-import hashlib
-import json
 import os
 from pathlib import Path
 import secrets
@@ -9,62 +7,24 @@ from contextlib import closing
 from uuid import UUID, uuid4
 
 from flask import Flask, abort, g, redirect, render_template, request, url_for
-import yaml
 
 import coding
 import comparisons
 from open_webui_bridge import MODELS as WEBUI_MODELS, create_bridge
 import runs
-
-
-def read_agent(path):
-    header, metadata, body = path.read_text(encoding="utf-8").split("---\n", 2)
-    if header:
-        raise ValueError(f"Expected YAML front matter in {path}")
-    return yaml.safe_load(metadata), body
-
-
-def catalog(root):
-    agents = {}
-    for path in sorted((root / "agents").glob("**/*.md")):
-        spec, _ = read_agent(path)
-        name = spec["name"]
-        if name in agents:
-            raise ValueError(f"Duplicate agent {name} in {path}")
-        agents[name] = spec["area"]
-    if not agents:
-        raise ValueError(f"No agent definitions found under {root / 'agents'}")
-    return agents
-
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS tasks (
-    id INTEGER PRIMARY KEY,
-    submission TEXT NOT NULL UNIQUE,
-    fingerprint TEXT NOT NULL,
-    title TEXT NOT NULL,
-    agent TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS briefs (
-    task_id INTEGER NOT NULL REFERENCES tasks(id),
-    version INTEGER NOT NULL,
-    body TEXT NOT NULL,
-    approved_at TEXT,
-    PRIMARY KEY(task_id, version)
-);
-"""
+import task_store
 
 
 def create_app(database, army, coding_repo=None, open_webui_key=None):
     coding_repo = coding_repo.resolve(strict=True) if coding_repo else None
-    agents = catalog(army)
+    agents = task_store.catalog(army)
     app = Flask(__name__)
     app.register_blueprint(create_bridge(database, open_webui_key))
     # URL encoding can expand each Unicode character to 12 bytes, plus other fields.
     app.config.update(MAX_CONTENT_LENGTH=128 * 1024, TRUSTED_HOSTS=["localhost", "127.0.0.1"])
     csrf = secrets.token_urlsafe(32)
     with closing(runs.connect(database)) as conn:
-        conn.executescript(SCHEMA + coding.SCHEMA + comparisons.SCHEMA)
+        conn.executescript(task_store.SCHEMA + coding.SCHEMA + comparisons.SCHEMA)
         runs.initialize(conn)
 
     def db():
@@ -130,21 +90,10 @@ def create_app(database, army, coding_repo=None, open_webui_key=None):
             submission = str(UUID(request.form.get("submission", "")))
         except ValueError:
             abort(400, description="Invalid submission ID.")
-        fingerprint = hashlib.sha256(json.dumps([title, brief, agent]).encode()).hexdigest()
-        conn = db()
-        with conn:
-            conn.execute("BEGIN IMMEDIATE")
-            old = conn.execute("SELECT * FROM tasks WHERE submission=?", (submission,)).fetchone()
-            if old:
-                if old["fingerprint"] != fingerprint:
-                    abort(409, description="Submission already used for another task.")
-                task_id = old["id"]
-            else:
-                task_id = conn.execute(
-                    "INSERT INTO tasks(submission,fingerprint,title,agent) VALUES (?,?,?,?)",
-                    (submission, fingerprint, title, agent),
-                ).lastrowid
-                conn.execute("INSERT INTO briefs VALUES (?,1,?,NULL)", (task_id, brief))
+        try:
+            task_id = task_store.create(db(), submission, title, brief, agent)
+        except task_store.TaskConflict as exc:
+            abort(409, description=str(exc))
         return redirect(url_for("detail", task_id=task_id), code=303)
 
     @app.get("/tasks/<int:task_id>")
