@@ -17,12 +17,14 @@
 
 #wf-launch {
   position: fixed;
-  z-index: 30;
+  z-index: 60;
   inset-inline-end: 1rem;
   inset-block-end: 1rem;
-  background: var(--wf-surface);
+  background: light-dark(#242424, #ededed);
+  color: light-dark(#fff, #222);
   border: 1px solid var(--wf-border);
   border-radius: 1.25rem;
+  font-weight: 650;
   padding: .6rem 1rem;
   box-shadow: 0 2px 12px #0002;
   cursor: pointer;
@@ -44,6 +46,9 @@
 
 #wf-board::backdrop { background: #0007; }
 #wf-board header { display: flex; justify-content: space-between; gap: 1rem; align-items: center; }
+#wf-board .wf-header-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: .5rem; }
+#wf-board .wf-projects { display: grid; gap: .5rem; margin-top: 1rem; }
+#wf-board .wf-projects button { width: 100%; text-align: start; overflow-wrap: anywhere; }
 #wf-board h2 { font-size: 1.3rem; font-weight: 650; overflow-wrap: anywhere; }
 #wf-board h3, #wf-board h4 { font-size: .95rem; font-weight: 650; }
 #wf-board h4 { overflow-wrap: anywhere; }
