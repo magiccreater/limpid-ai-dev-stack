@@ -34,7 +34,7 @@ function folderId() {
 
 function syncRoute() {
   const id = folderId();
-  launch.hidden = !localStorage.getItem('token') || location.pathname.startsWith('/auth');
+  launch.hidden = !localStorage.getItem('token') || (!id && location.pathname !== '/');
   const label = id ? 'Task board' : 'Task boards';
   if (launch.textContent !== label) launch.textContent = label;
   if (dialog.open && (launch.hidden || location.pathname !== activeView?.pathname)) dialog.close();
