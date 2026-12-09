@@ -1,10 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import re
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
 
 from board import create_app
 import coding
@@ -12,6 +14,7 @@ import comparisons
 from coding_worker import run_kit, run_once as run_coding_once
 from research_worker import ResearchError, research, run_comparison, run_once, write_report
 import runs
+import task_store
 
 
 class BoardTest(unittest.TestCase):
@@ -66,6 +69,41 @@ class BoardTest(unittest.TestCase):
 
         fields.update(version=2, brief="研" * 8001)
         self.assertEqual(self.client.post(url + "/brief", data=fields).status_code, 400)
+
+    def test_folder_boards_share_tasks_and_scope_placement(self):
+        legacy = self.client.post("/tasks", data=self.form)
+        self.assertEqual(legacy.location, "/tasks/1")
+        projects = [("owner", "folder-a"), ("owner", "folder-b")]
+        self.assertEqual(task_store.project_board(self.database, *projects[0])["unfiled"],
+                         [{"id": 1, "title": "Sources"}])
+
+        def attach(project):
+            return task_store.file_existing(self.database, *project, 1)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(attach, projects))
+        self.assertEqual(sum(outcomes), 1)
+        assigned, other = projects if outcomes[0] else reversed(projects)
+        self.assertTrue(attach(assigned))
+        self.assertFalse(task_store.move(self.database, *other, 1, "done"))
+        self.assertFalse(task_store.move(self.database, "other-owner", assigned[1], 1, "done"))
+        for stage in task_store.STAGES:
+            self.assertTrue(task_store.move(self.database, *assigned, 1, stage))
+            board = task_store.project_board(self.database, *assigned)
+            self.assertEqual(board["cards"][0]["stage"], stage)
+            self.assertEqual(board["unfiled"], [])
+
+        with closing(runs.connect(self.database)) as conn:
+            form = (str(uuid4()), "New card", "Do the work", "researcher")
+            card = task_store.create(conn, *form, project=other)
+            self.assertEqual(task_store.create(conn, *form, project=other), card)
+            with self.assertRaises(task_store.TaskConflict):
+                task_store.create(conn, *form, project=assigned)
+
+        self.assertIn("Do the work", self.client.get(f"/tasks/{card}").get_data(as_text=True))
+        self.assertEqual(task_store.project_board(self.database, *other)["cards"],
+                         [{"id": card, "title": "New card", "agent": "researcher",
+                           "brief": "Do the work", "stage": "todo"}])
 
     def research_task(self):
         return self.client.post("/tasks", data=dict(self.new_form(), agent=runs.AGENT)).location

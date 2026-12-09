@@ -62,3 +62,18 @@ Leave the research worker running. Approve a public deep-researcher brief and ch
 Open **Open WebUI** from the board header and create an account on first startup. Then choose **Open side-by-side in Open WebUI** from the task to select both Workforce models and prefill the comparison ID. Send that ID to open both reports. The connection displays saved reports without starting extra model calls. When both reports finish, use the Workforce task to save your verdict and reason.
 
 If connecting manually in Open WebUI, use `http://127.0.0.1:8765/open-webui/v1` under **Admin Settings → Connections → OpenAI** and use the private connection token as the API key. Forward port 8767 if accessing Open WebUI through a private tunnel.
+
+
+## Task boards in Open WebUI folders
+
+Sign in as the local Open WebUI administrator, open or create a folder, then select
+**Task board**. Each folder has its own **To Do**, **In Progress**, **Review** and
+**Done** columns. Create a task or add an existing unfiled Workforce task, then
+use its status selector to move it. Cards are filed by folder ID, so renaming the
+folder keeps its board. Nested folders have separate boards.
+
+Board stages reflect your workflow. Queue agent runs, approve briefs, and review
+results from **Open task details** on each card. The board and workers share the
+same SQLite database. Set `WORKFORCE_DATABASE` and `WORKFORCE_ARMY` when starting
+`open_webui.sh` if you use a custom path for either. The folder board is available
+to the local administrator for folders they own.
