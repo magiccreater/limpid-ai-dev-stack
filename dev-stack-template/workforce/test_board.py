@@ -8,8 +8,9 @@ from unittest.mock import patch
 
 from board import create_app
 import coding
+import comparisons
 from coding_worker import run_kit, run_once as run_coding_once
-from research_worker import ResearchError, research, run_once
+from research_worker import ResearchError, research, run_comparison, run_once, write_report
 import runs
 
 
@@ -248,6 +249,73 @@ class BoardTest(unittest.TestCase):
         self.assertEqual(original.read_text(), "After\n")
         self.assertIn(b"+After", coding.git(repo, "diff", "--cached"))
         self.assertIn("· Applied", self.client.get(url).get_data(as_text=True))
+
+    def compare_task(self):
+        url = self.research_task()
+        form = dict(csrf=self.form["csrf"], version=1, public="yes")
+        self.assertEqual(self.client.post(url + "/comparisons", data=form).status_code, 409)
+        self.client.post(url + "/brief", data=dict(form, action="approve"))
+        self.assertEqual(self.client.post(url + "/comparisons", data=dict(form, public="")).status_code, 400)
+        for _ in range(2):
+            self.assertEqual(self.client.post(url + "/comparisons", data=form).status_code, 303)
+        return url
+
+    def test_comparison_reuses_exact_prompt_and_preserves_partial_result(self):
+        url = self.compare_task()
+        evidence = [{"id": 1, "url": "https://example.org/source", "title": "Evidence", "excerpt": "One fact."}]
+        requests = {}
+
+        def dispatch(service, endpoint, headers, payload, timeout):
+            route = payload["model"]
+            requests[route] = payload
+            if route == "private-reasoner":
+                raise ResearchError("LiteLLM private-reasoner returned HTTP 503.")
+            return {"model": "observed-general", "choices": [
+                {"finish_reason": "stop", "message": {"content": "Findings [1]."}},
+            ]}
+
+        def write(brief, role, sources, route):
+            return write_report(brief, role, sources, route, "http://localhost/completions", "test-key")
+
+        with patch("research_worker.post_json", side_effect=dispatch), patch(
+            "research_worker.collect_sources", return_value=evidence
+        ) as search:
+            self.assertTrue(run_comparison(self.database, "role", search, write))
+            self.assertFalse(run_comparison(self.database, "role", search, write))
+            search.assert_called_once_with("Sources", "Find sources")
+
+        general, reasoner = (requests[route] for route in comparisons.MODELS)
+        self.assertEqual(general["messages"], reasoner["messages"])
+        self.assertTrue(general["disable_fallbacks"] and reasoner["disable_fallbacks"])
+        reread = create_app(self.database, self.root, open_webui_key="bridge-key").test_client()
+        html = reread.get(url).get_data(as_text=True)
+        for fragment in ("· Partial", "HTTP 503", "LIM-1-V1"):
+            self.assertIn(fragment, html)
+        self.assertEqual(reread.get("/open-webui/v1/models").status_code, 401)
+        headers = {"Authorization": "Bearer bridge-key"}
+        self.assertEqual(len(reread.get("/open-webui/v1/models", headers=headers).json["data"]), 2)
+        body = {"model": "workforce-private-general", "messages": [{"role": "user", "content": "LIM-1-V1"}]}
+        self.assertEqual(reread.post("/open-webui/v1/chat/completions", json=body).status_code, 401)
+        res = reread.post("/open-webui/v1/chat/completions", headers=headers, json=body)
+        answer = res.json["choices"][0]["message"]["content"]
+        self.assertIn("observed-general", answer)
+        self.assertIn("https://example.org/source", answer)
+        body.update(model="workforce-private-reasoner", stream=True)
+        res = reread.post("/open-webui/v1/chat/completions", headers=headers, json=body)
+        self.assertIn(b"HTTP 503", res.data)
+        self.assertIn(b"data: [DONE]", res.data)
+
+    def test_successful_comparison_saves_preference_after_refresh(self):
+        url = self.compare_task()
+        self.assertTrue(run_comparison(self.database, "role", lambda *_: ["evidence"],
+                                       lambda brief, role, sources, route: ("Report [1].", route)))
+        response = self.client.post(url + "/comparisons/1/verdict", data={
+            "csrf": self.form["csrf"], "verdict": "tie", "reason": "Both answered the brief.",
+        })
+        self.assertEqual(response.status_code, 303)
+        html = create_app(self.database, self.root).test_client().get(url).get_data(as_text=True)
+        self.assertIn('value="tie" selected', html)
+        self.assertIn("Both answered the brief.", html)
 
     def test_private_project_and_input_boundaries(self):
         self.assertEqual(self.client.post("/tasks", data=dict(self.form, csrf="bad")).status_code, 403)
