@@ -25,6 +25,11 @@ picks a model name:
 
 **Free providers may keep or train on prompts.** Send them only what you would publish.
 
+The first `up` copies the dev stack's `litellm` database, which must not be in use. If the
+older `litellm` container is running, stop it first: `docker stop litellm`.
+
+`connect` needs the default state folder, `~/litellm-home`.
+
 ## Paid models
 
 A paid model runs only when you ask for it by name. `free-*` and `auto` never move to
@@ -83,7 +88,7 @@ problem, extract JSON, follow a strict format, and call a tool. Each has one che
 answer. Model-written code runs in a container with no network or files.
 
 Score = 40% accuracy + 30% availability + 15% speed + 15% quota, over 14 days. Change the
-shares in `catalog.yaml`. Models under 50% accuracy go last, whatever their score. An
+shares in `catalog.yaml`. Models under 50% accuracy go last, whatever their score, just after ones that never answered. An
 unpublished quota counts as 0.5. A scheduled run sends two tests per free model and at
 most 12 a day to OpenRouter. Only `bench --paid` tests Bedrock, for a few cents.
 

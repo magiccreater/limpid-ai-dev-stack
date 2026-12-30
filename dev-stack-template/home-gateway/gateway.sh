@@ -43,7 +43,8 @@ case "${1:-}" in
     if ! docker exec litellm-db psql -U litellm -d litellm -Atc \
         "select 1 from pg_database where datname='litellm_home'" | grep 1 >/dev/null; then
       # Start from a copy, so existing keys keep working and the original stays as it was.
-      docker exec litellm-db createdb -U litellm -T litellm litellm_home
+      docker exec litellm-db createdb -U litellm -T litellm litellm_home || {
+        echo "Stop anything using the litellm database (docker stop litellm), then run this again." >&2; exit 1; }
     fi
     compose up -d; wait_ready; echo "Ready: $url/v1" ;;
   bench)
@@ -72,6 +73,8 @@ case "${1:-}" in
       openclaw) source=openclaw.json; target="$HOME/.openclaw/openclaw.json" ;;
       *) echo "Usage: gateway.sh connect opencode|openclaw" >&2; exit 1 ;;
     esac
+    [ "$GATEWAY_STATE" = "$HOME/litellm-home" ] || {
+      echo "connect needs the default GATEWAY_STATE: the client configs read keys from ~/litellm-home." >&2; exit 1; }
     models="$(sed -n 's/^  - model_name: \(private-.*\)$/\1/p' "$here/../litellm_config.yaml" | paste -sd,)"
     models="free-auto,free-coder,free-fast,auto,private-auto,$models"
     if [ -e "$GATEWAY_STATE/keys/$2.env" ]; then
@@ -92,7 +95,8 @@ case "${1:-}" in
   schedule)
     # cron starts with a bare PATH
     tools="$(dirname "$(command -v uv)"):$(dirname "$(command -v docker)"):/usr/bin:/bin"
-    run="PATH=$tools $here/gateway.sh"; log=">> $GATEWAY_STATE/bench.log 2>&1 # litellm-home"
+    run="$(printf 'PATH=%q GATEWAY_ENV=%q GATEWAY_STATE=%q %q' "$tools" "$GATEWAY_ENV" "$GATEWAY_STATE" "$here/gateway.sh")"
+    log="$(printf '>> %q 2>&1 # litellm-home' "$GATEWAY_STATE/bench.log")"
     { crontab -l 2>/dev/null | grep -v '# litellm-home$' || true
       echo "17 */6 * * * $run bench $log"
       echo "40 4 * * * $run apply $log"; } | crontab -

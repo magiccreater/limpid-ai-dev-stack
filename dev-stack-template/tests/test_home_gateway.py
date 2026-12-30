@@ -1,7 +1,10 @@
 """Ranking and routing rules of the home gateway (no network, no Docker)."""
 import importlib.util
 from pathlib import Path
+import shlex
 import sqlite3
+import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
@@ -36,7 +39,18 @@ class RankingTests(unittest.TestCase):
 
     def test_untested_models_follow_proven_ones_and_inaccurate_ones_go_last(self):
         scores = self.scores([("ok", "code", "pass", 60.0), ("bad", "code", "fail", 0.1), ("down", "code", "error", None)])
-        self.assertEqual(rank.order(["bad", "new", "down", "ok"], scores), ["ok", "down", "new", "bad"])
+        self.assertEqual(rank.order(["bad", "new", "down", "ok"], scores), ["ok", "new", "down", "bad"])
+
+    def test_a_model_without_a_coding_test_is_not_marked_down_for_it(self):
+        scores = self.scores([("new", "reason", "pass", 2.0), ("half", "code", "pass", 2.0), ("half", "debug", "fail", 2.0)])
+        self.assertEqual(rank.order(["half", "new"], scores, "code_score"), ["new", "half"])
+        self.assertIn("| - |", rank.report({"free-auto": ["new"], "private-auto": []}, scores))
+
+    def test_docker_failure_is_an_error_not_a_wrong_answer(self):
+        failed = subprocess.CompletedProcess([], 125, "", "Cannot connect to the Docker daemon")
+        with mock.patch.object(rank.subprocess, "run", return_value=failed):
+            with self.assertRaises(subprocess.SubprocessError):
+                rank.run_code("x = 1", "")
 
     def test_checks_accept_right_answers_and_reject_wrong_ones(self):
         good = '{"invoice":"INV-0047","total":1380.0,"currency":"NZD","overdue":true}'
@@ -121,11 +135,45 @@ class BenchmarkTests(unittest.TestCase):
                               [(now, "m0", "openrouter", "code", "pass", 1, "")] * 12)
         self.assertEqual(rank.plan(self.conn, targets, CATALOG, True, now), [("openrouter", [])])
 
+    def test_a_cap_still_covers_every_model_after_earlier_runs(self):
+        targets = {f"m{i}": "openrouter" for i in range(9)}
+        now = 1_800_000_000.0
+        self.conn.executemany("INSERT INTO results VALUES (?,?,?,?,?,?,?)",
+                              [(now - 90_000 - i, f"m{i}", "openrouter", "code", "pass", 1, "") for i in range(9)])
+        for full in (True, False):
+            [(_, queue)] = rank.plan(self.conn, targets, CATALOG, full, now)
+            self.assertEqual(len(queue), 12)
+            self.assertEqual([name for name, _ in queue[:9]], [f"m{i}" for i in range(8, -1, -1)])
+
     def test_spent_shared_allowance_is_not_held_against_a_model(self):
         for detail, recorded in (("free-models-per-day", 0), ("busy upstream", 1)):
             with mock.patch.object(rank, "ask", return_value=("limited", None, detail)), mock.patch("builtins.print"):
                 rank.bench(self.conn, "k", {"m": "openrouter"}, CATALOG, False)
             self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM results").fetchone()[0], recorded)
+
+
+class ScheduleTests(unittest.TestCase):
+    def test_cron_lines_keep_custom_folders_with_spaces(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "bin").mkdir()
+            for name, body in (("uv", ""), ("docker", ""),
+                               ("crontab", f'[ "$1" = - ] && cat > "{root}/cron" || echo "5 5 * * * mine"')):
+                (root / "bin" / name).write_text(f"#!/bin/sh\n{body}\n")
+                (root / "bin" / name).chmod(0o755)
+            env_file = root / "my env"
+            env_file.write_text("")
+            state = root / "my state"
+            subprocess.run(["bash", STACK / "home-gateway" / "gateway.sh", "schedule"], check=True, capture_output=True,
+                           env={"HOME": folder, "PATH": f"{root}/bin:/usr/bin:/bin",
+                                "GATEWAY_ENV": str(env_file), "GATEWAY_STATE": str(state)})
+            lines = (root / "cron").read_text().splitlines()
+        self.assertEqual(lines[0], "5 5 * * * mine")
+        self.assertEqual(len(lines), 3)
+        words = shlex.split(lines[1], comments=True)
+        self.assertIn(f"GATEWAY_ENV={env_file}", words)
+        self.assertIn(f"GATEWAY_STATE={state}", words)
+        self.assertIn(f"{state}/bench.log", words)
 
 
 if __name__ == "__main__":

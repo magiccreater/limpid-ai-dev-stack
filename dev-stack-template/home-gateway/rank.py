@@ -88,6 +88,8 @@ def run_code(text, check):
          "--security-opt", "no-new-privileges", "--memory", "256m", "--pids-limit", "64", "--cpus", "1",
          "--entrypoint", "timeout", image, "10", "/app/.venv/bin/python", "-I", "-"],
         input=code, capture_output=True, text=True, timeout=60)
+    if result.returncode in (125, 126, 127):          # Docker could not run it: not the model's fault
+        raise subprocess.SubprocessError(f"docker run: {result.stderr[-200:]}")
     return result.returncode == 0 and "CHECKS-PASSED" in result.stdout
 
 
@@ -201,7 +203,7 @@ def score_models(rows, quotas, weights):
         coding = [value for test, value in rate.items() if test in CODING]
         item = {
             "accuracy": statistics.mean(rate.values()) if rate else 0.0,
-            "coding": statistics.mean(coding) if coding else 0.0,
+            "coding": statistics.mean(coding) if coding else None,
             "availability": len(answered) / len(results),
             "seconds": statistics.median(r[2] for r in answered) if answered else None,
             "quota": quotas.get(model, 1.0),
@@ -209,19 +211,23 @@ def score_models(rows, quotas, weights):
         }
         item["speed"] = 1 / (1 + item["seconds"] / 10) if answered else 0.0
         item["score"] = sum(weights[key] * item[key] for key in weights)
-        item["code_score"] = item["score"] + weights["accuracy"] * (item["coding"] - item["accuracy"])
+        # Without a coding result yet, accuracy on the other tests is the best estimate.
+        coded = item["accuracy"] if item["coding"] is None else item["coding"]
+        item["code_score"] = item["score"] + weights["accuracy"] * (coded - item["accuracy"])
         scores[model] = item
     return scores
 
 
 def order(names, scores, key="score"):
-    """Proven models best first, then untested ones. Models that keep failing go last."""
+    """Proven models best first, then untested, then never answering, then inaccurate ones."""
     def rank(name):
         item = scores.get(name)
-        if item is None or not item["answered"]:
+        if item is None:
             return (1, 0, name)
+        if not item["answered"]:
+            return (2, 0, name)
         good = item["accuracy"] >= MIN_ACCURACY
-        return (0 if good else 2, -item[key], name)
+        return (0 if good else 3, -item[key], name)
     return sorted(names, key=rank)
 
 
@@ -322,17 +328,17 @@ def pick_tests(conn, model, count):
 def plan(conn, targets, catalog, full, now):
     jobs = []
     for provider in dict.fromkeys(targets.values()):
-        models = [name for name, owner in targets.items() if owner == provider]
+        seen = dict(conn.execute("SELECT model, MAX(at) FROM results WHERE provider=? GROUP BY model", (provider,)))
+        models = sorted((name for name, owner in targets.items() if owner == provider),
+                        key=lambda name: seen.get(name, 0))
         wanted = [[(name, test) for test in pick_tests(conn, name, len(TESTS) if full else 2)] for name in models]
-        # Round-robin, so a cap spreads over models instead of stopping at the first.
+        # Round-robin from the longest untested, so a cap spreads over models.
         queue = [row[i] for i in range(max(map(len, wanted))) for row in wanted if i < len(row)]
         cap = catalog["providers"].get(provider, {}).get("benchmark_daily_cap")
         if cap is not None:
             midnight = now - now % 86400
             used = conn.execute("SELECT COUNT(*) FROM results WHERE provider=? AND at>=?",
                                 (provider, midnight)).fetchone()[0]
-            seen = dict(conn.execute("SELECT model, MAX(at) FROM results WHERE provider=? GROUP BY model", (provider,)))
-            queue.sort(key=lambda job: seen.get(job[0], 0))
             queue = queue[:max(0, cap - used)]
         jobs.append((provider, queue))
     return jobs
@@ -373,7 +379,8 @@ def report(groups, scores):
             lines.append(f"| {name} | not tested | | | | | | 0 |")
             continue
         seconds = f"{item['seconds']:.1f}s" if item["seconds"] else "-"
-        lines.append(f"| {name} | {item['score']:.2f} | {item['accuracy']:.0%} | {item['coding']:.0%} | "
+        coding = "-" if item["coding"] is None else f"{item['coding']:.0%}"
+        lines.append(f"| {name} | {item['score']:.2f} | {item['accuracy']:.0%} | {coding} | "
                      f"{item['availability']:.0%} | {seconds} | {item['quota']:.2f} | {item['tests']} |")
     lines += ["", *(f"- **{group}**: {' → '.join(chain)}" for group, chain in groups.items())]
     return "\n".join(lines) + "\n"
