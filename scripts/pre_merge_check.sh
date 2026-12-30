@@ -6,6 +6,11 @@ set -euo pipefail
 # to avoid metered hosted runner minutes.
 # This script runs the full verification suite locally in WSL prior to merge or push.
 
+# Git exports GIT_DIR to hooks when pushing from a linked worktree. Without this, the
+# installer tests' own git commands would commit to this repository, not their temp folder.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 

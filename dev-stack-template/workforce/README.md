@@ -66,15 +66,20 @@ If connecting manually in Open WebUI, use `http://127.0.0.1:8765/open-webui/v1` 
 
 ## Task boards in Open WebUI folders
 
-Sign in as the local Open WebUI administrator and select **Task boards** to
-choose a folder. When you're already viewing a folder, **Task board** opens it
-directly. Create a folder in the sidebar if you need a new project. Each folder has its own **To Do**, **In Progress**, **Review** and
-**Done** columns. Create a task or add an existing unfiled Workforce task, then
-use its status selector to move it. Cards are filed by folder ID, so renaming the
-folder keeps its board. Nested folders have separate boards.
+Sign in as the local Open WebUI administrator and select **Task boards** in the
+sidebar, below New Chat. The board fills the workspace beside the sidebar. Choose a
+project, or select **Task boards** while viewing a folder to open that folder's board.
+Create a folder in the sidebar if you need a new project. Use the project picker to
+switch boards. Each board has its own address (`#task-boards/<folder id>`), so
+refresh, Back and bookmarks work. The chat underneath stays open, including any draft.
+
+Each folder has its own **To Do**, **In Progress**, **Review** and **Done** columns.
+Create a task or add an existing unfiled Workforce task, then use its status selector
+to move it. Cards are filed by folder ID, so renaming the folder keeps its board.
+Nested folders have separate boards.
 
 Board stages reflect your workflow. Queue agent runs, approve briefs, and review
-results from **Open task details** on each card. The board and workers share the
+results from **Details** on each card. The board and workers share the
 same SQLite database. Set `WORKFORCE_DATABASE` and `WORKFORCE_ARMY` when starting
 `open_webui.sh` if you use a custom path for either. The folder board is available
 to the local administrator for folders they own.
