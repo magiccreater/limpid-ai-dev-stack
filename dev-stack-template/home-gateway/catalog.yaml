@@ -1,0 +1,52 @@
+# Free API providers. A provider switches on when its key is in .env.
+# Limits were read from each provider's own pages on 2026-12-30.
+providers:
+  groq:
+    key: GROQ_API_KEY
+    signup: https://console.groq.com/keys
+    prefix: groq/
+    daily_requests: 100          # per model
+    models: [openai/gpt-oss-120b, openai/gpt-oss-20b, qwen/qwen3.8-27b]
+  gemini:
+    key: GEMINI_API_KEY
+    signup: https://aistudio.google.com/apikey
+    prefix: gemini/
+    daily_requests: null         # shown only inside AI Studio
+    models: [gemini-helium, gemini-4-hydrogen]
+  nvidia:
+    key: NVIDIA_NIM_API_KEY
+    signup: https://build.nvidia.com
+    prefix: nvidia_nim/
+    daily_requests: null         # not published; for prototyping, not production
+    list_url: https://integrate.api.nvidia.com/v1/models
+    models:
+      - moonshotai/kimi-k3.1-pro
+      - z-ai/glm-5.3-flash
+      - minimaxai/minimax-m3.1-flash
+      - stepfun-ai/step-5-preview
+      - qwen/qwen4-35b-a3b
+      - nvidia/nemotron-3-ultra-550b-a55b
+      - nvidia/nemotron-3.5-super-vl-120b-a12b
+      - thinkingmachines/inkling-2-small
+  openrouter:
+    key: OPENROUTER_API_KEY
+    signup: https://openrouter.ai/settings/keys
+    prefix: openrouter/
+    daily_requests: 50           # shared by all free models
+    shared_quota: true
+    benchmark_daily_cap: 12      # leave most of the allowance for real work
+    list_url: https://openrouter.ai/api/v1/models
+    models:                      # used only while OpenRouter still lists them as free
+      - z-ai/glm-5.3:free
+      - prime-intellect/intellect-4:free
+      - nvidia/nemotron-3-ultra-550b-a55b:free
+      - nvidia/nemotron-3.5-super-vl:free
+      - nvidia/nemotron-3.5-lightning:free
+      - particle-ai/particle-1:free
+      - recursive/flint-v1.1:free
+      - google/gemma-4-31b-it:free
+      - google/gemma-4-26b-a4b-it:free
+    extra_body: {provider: {data_collection: allow, max_price: {prompt: 0, completion: 0}}}
+
+# Share of each measurement in the final score.
+weights: {accuracy: 0.40, availability: 0.30, speed: 0.15, quota: 0.15}

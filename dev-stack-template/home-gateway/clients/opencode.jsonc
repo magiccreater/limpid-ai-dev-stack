@@ -1,0 +1,23 @@
+// OpenCode through the home gateway. Written by: gateway.sh connect opencode
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "litellm/free-coder",
+  "share": "disabled",
+  "update": "notify",
+  "providers": {
+    "litellm": {
+      "settings": {
+        "baseURL": "http://127.0.0.1:4000/v1",
+        "apiKey": "{file:~/litellm-home/keys/opencode.key}"
+      }
+    }
+  },
+  "policies": [
+    // Only the gateway, so nothing is billed elsewhere.
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "litellm", "effect": "allow" },
+    // Free providers may keep prompts, so keep secrets out of them.
+    { "action": "tool.use", "resource": "read:*.env", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*.env.*", "effect": "deny" }
+  ]
+}
