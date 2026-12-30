@@ -59,10 +59,15 @@ async function checkAdmin() {
   if (token) {
     try {
       const response = await fetch('/api/v1/auths/', {headers: {Authorization: `Bearer ${token}`}, cache: 'no-store'});
+      if (response.status >= 500) throw new Error('Open WebUI is not ready.');
       current.allowed = response.ok && (await response.json()).role === 'admin';
     } catch {
-      // Ask again on the next page change rather than hiding the entry for good.
-      if (admin === current) admin = {token: null, allowed: false};
+      // Ask again shortly rather than hiding the entry for good.
+      setTimeout(() => {
+        if (admin !== current) return;
+        admin = {token: null, allowed: false};
+        syncSoon();
+      }, 5000);
       return;
     }
   }
@@ -113,7 +118,9 @@ function placeEntries() {
 
 function sidebars() {
   const row = document.getElementById('sidebar')?.parentElement
-    ?? document.querySelector('a#sidebar-new-chat-button')?.closest('.app > *');
+    ?? document.querySelector('a#sidebar-new-chat-button')?.closest('.app > *')
+    // On a phone a closed sidebar is not in the page at all.
+    ?? document.querySelector('.app > *');
   const items = [...(row?.children ?? [])];
   const side = items.filter((item) => item.id === 'sidebar' || item.querySelector('a#sidebar-new-chat-button'));
   return {side, rest: items.filter((item) => !side.includes(item))};
@@ -135,6 +142,14 @@ function placeBoard() {
   for (const item of covered) if (!cover.includes(item)) item.inert = false;
   for (const item of cover) if (!item.inert) item.inert = true;
   covered = cover;
+  showBriefToggles();
+}
+
+// Whether a brief is cut off depends on the column width, so check again after a resize.
+function showBriefToggles() {
+  const cut = [...content.querySelectorAll('.wf-brief:not(.wf-open)')]
+    .map((brief) => [brief.nextElementSibling, brief.scrollHeight > brief.clientHeight + 1]);
+  for (const [more, needed] of cut) if (more.hidden === needed) more.hidden = !needed;
 }
 
 function sync() {
@@ -190,6 +205,9 @@ document.addEventListener('click', (event) => {
     }
     return;
   }
+  // A link that opens elsewhere leaves this page, and the board, as they are.
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey
+      || event.target.closest?.('a[target="_blank"], a[download]')) return;
   // Choosing the page already underneath does not change the address, so close here.
   if (activeView && event.target.closest?.('a[href], [id^="folder-"][id$="-button"]')
       && !event.target.closest('[id$="-expand-button"]') && !board.contains(event.target)) {
@@ -246,6 +264,11 @@ async function fillPicker(view) {
   const folders = await projectFolders(view);
   if (view !== activeView) return;
   picker.replaceChildren(...folders.map((folder) => element('option', folder.name, {value: folder.id})));
+  if (!folders.some((folder) => folder.id === view.folder)) {
+    picker.prepend(element('option', 'Choose a project', {value: '', disabled: ''}));
+    picker.value = '';
+    return;
+  }
   picker.value = view.folder;
 }
 
@@ -385,9 +408,7 @@ function render(view, data) {
     columns.append(column);
   }
   content.replaceChildren(actions, panel, columns);
-  for (const brief of columns.querySelectorAll('.wf-brief')) {
-    brief.nextElementSibling.hidden = brief.scrollHeight <= brief.clientHeight + 1;
-  }
+  showBriefToggles();
 }
 
 function renderCard(view, card, taskUrl) {
