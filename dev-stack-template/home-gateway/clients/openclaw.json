@@ -24,18 +24,23 @@
         models: [
           { id: "free-auto", name: "Free: best first", reasoning: false, input: ["text"], contextWindow: 262144, maxTokens: 32768 },
           { id: "free-coder", name: "Free: coding", reasoning: false, input: ["text"], contextWindow: 262144, maxTokens: 32768 },
-          { id: "free-fast", name: "Free: fastest first", reasoning: false, input: ["text"], contextWindow: 262144, maxTokens: 32768 }
+          { id: "free-fast", name: "Free: fastest first", reasoning: false, input: ["text"], contextWindow: 262144, maxTokens: 32768 },
+          // Paid (Bedrock Sydney). Used only when you switch to one. Cost is USD per million tokens.
+          { id: "private-coder", name: "Paid: coding", reasoning: false, input: ["text"], contextWindow: 256000, maxTokens: 16000, cost: { input: 0.515, output: 1.236, cacheRead: 0, cacheWrite: 0 } },
+          { id: "private-general", name: "Paid: general", reasoning: false, input: ["text"], contextWindow: 262144, maxTokens: 8192, cost: { input: 0.23, output: 0.91, cacheRead: 0, cacheWrite: 0 } }
         ]
       }
     }
   },
   agents: {
     defaults: {
-      model: { primary: "litellm/free-auto" },
+      model: { primary: "litellm/free-auto", fallbacks: [] },
       models: {
         "litellm/free-auto": { alias: "Free" },
         "litellm/free-coder": { alias: "Coder" },
-        "litellm/free-fast": { alias: "Fast" }
+        "litellm/free-fast": { alias: "Fast" },
+        "litellm/private-coder": { alias: "Private" },
+        "litellm/private-general": { alias: "PrivateGeneral" }
       }
     }
   }

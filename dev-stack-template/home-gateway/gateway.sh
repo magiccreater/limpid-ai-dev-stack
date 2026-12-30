@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # LiteLLM for every project on this machine: http://127.0.0.1:4000/v1
 #   gateway.sh up             create or update the gateway; it restarts with Docker
-#   gateway.sh bench [--full] test and re-rank the models
+#   gateway.sh bench [--full] test and re-rank the free models; --paid adds Bedrock (a few cents)
 #   gateway.sh apply          use the new order (restarts for about a minute if it changed)
 #   gateway.sh rank           show the ranking
 #   gateway.sh key PROJECT [MODELS]
 #                             create a key for one project ($1 a month paid cap),
 #                             optionally limited to a comma-separated list of models
 #   gateway.sh connect opencode|openclaw
-#                             give the tool its own free-models-only key and config
+#                             give the tool its own key and config: free models, plus
+#                             private-* when you switch to one
 #   gateway.sh schedule       with cron: re-rank every 6 hours, apply at 04:40
 #   gateway.sh status         check the gateway and which providers have keys
 set -euo pipefail
@@ -71,7 +72,14 @@ case "${1:-}" in
       openclaw) source=openclaw.json; target="$HOME/.openclaw/openclaw.json" ;;
       *) echo "Usage: gateway.sh connect opencode|openclaw" >&2; exit 1 ;;
     esac
-    [ -e "$GATEWAY_STATE/keys/$2.env" ] || "$0" key "$2" free-auto,free-coder,free-fast,auto
+    models="$(sed -n 's/^  - model_name: \(private-.*\)$/\1/p' "$here/../litellm_config.yaml" | paste -sd,)"
+    models="free-auto,free-coder,free-fast,auto,private-auto,$models"
+    if [ -e "$GATEWAY_STATE/keys/$2.env" ]; then
+      printf '{"key":"%s","models":["%s"]}' "$(sed -n 's/^OPENAI_API_KEY=//p' "$GATEWAY_STATE/keys/$2.env")" "${models//,/\",\"}" |
+        api "$url/key/update" -H 'Content-Type: application/json' -d @- >/dev/null
+    else
+      "$0" key "$2" "$models"
+    fi
     sed -n 's/^OPENAI_API_KEY=//p' "$GATEWAY_STATE/keys/$2.env" > "$GATEWAY_STATE/keys/$2.key"
     if [ "$2" = openclaw ] && [ ! -s "$GATEWAY_STATE/keys/openclaw-control.key" ]; then
       python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "$GATEWAY_STATE/keys/openclaw-control.key"
@@ -91,9 +99,9 @@ case "${1:-}" in
     echo "Scheduled: tests every 6 hours, new order applied at 04:40." ;;
   status)
     curl -sf -m 5 "$url/health/readiness" >/dev/null && echo "Gateway: ready" || echo "Gateway: not answering"
-    if [ "$(value GATEWAY_PAID_MODELS)" = on ]; then echo "Paid models: on"; else echo "Paid models: off"; fi
+    if [ -n "$(value AWS_ACCESS_KEY_ID)" ]; then echo "AWS key for private-*: set"; else echo "AWS key for private-*: missing"; fi
     for key in $(sed -nE 's/^    key: (.*)$/\1/p' "$here/catalog.yaml"); do
       if [ -n "$(value "$key")" ]; then echo "$key: set"; else echo "$key: missing"; fi
     done ;;
-  *) sed -n '2,14p' "$0"; exit 1 ;;
+  *) sed -n '2,15p' "$0"; exit 1 ;;
 esac

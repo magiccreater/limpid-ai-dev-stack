@@ -1,12 +1,13 @@
 """Benchmark the gateway's models, rank them, and write the LiteLLM config.
 
   rank.py config            write the config from saved results
-  rank.py bench [--full]    test models through the gateway and update the ranking
+  rank.py bench [--full] [--paid]
+                            test models through the gateway and update the ranking
   rank.py show              print the current ranking
 
 A normal run sends one or two rotating tests to each free model. --full sends every
-test. Paid models are left out of the config and the tests unless .env has
-GATEWAY_PAID_MODELS=on. Provider caps always apply.
+test. Only --paid tests the Bedrock models, which costs a few cents. Provider caps
+always apply.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -246,10 +247,8 @@ def model_limits(key, state):
     return found
 
 
-def build_config(base, free, scores, limits=None, allow_paid=False):
-    if not free and not allow_paid:
-        raise SystemExit("No free provider key in .env, so there are no models to serve.")
-    paid = [item for item in base["model_list"] if allow_paid and not item["model_name"].startswith("free-")]
+def build_config(base, free, scores, limits=None):
+    paid = [item for item in base["model_list"] if not item["model_name"].startswith("free-")]
     private = [item["model_name"] for item in paid if item["model_name"].startswith("private-")]
     entries = list(paid)
     for name, model in free.items():
@@ -258,19 +257,15 @@ def build_config(base, free, scores, limits=None, allow_paid=False):
                                        "supports_function_calling": True, "mode": "chat"}})
     params = {item["model_name"]: item for item in entries}
     old = base["router_settings"]
-    fallbacks = [item for item in old["fallbacks"] if allow_paid and not next(iter(item)).startswith("free")]
-    aliases = {name: target for name, target in old["model_group_alias"].items() if target in params and not name.startswith("free")}
+    fallbacks = [item for item in old["fallbacks"] if not next(iter(item)).startswith("free")]
+    aliases = {name: target for name, target in old["model_group_alias"].items() if not name.startswith("free")}
 
     groups = {}
     if free:
         groups = {"free-auto": order(free, scores), "free-coder": order(free, scores, "code_score"),
                   "free-fast": order(free, scores, "speed")}
-        # Free first, then the private Bedrock models if paid models are on.
-        groups["auto"] = groups["free-auto"] + order(private, scores)[:2]
-    else:
-        groups["auto"] = order(private, scores)
-    if private:
-        groups["private-auto"] = order(private, scores)
+        groups["auto"] = groups["free-auto"]        # never paid: a paid model runs only when asked for by name
+    groups["private-auto"] = order(private, scores)
     for group, names in groups.items():
         entries.append({**params[names[0]], "model_name": group,
                         "model_info": {**params[names[0]].get("model_info", {}), **group_limits(names, limits or {})}})
@@ -369,7 +364,7 @@ def bench(conn, key, targets, catalog, full):
 
 def report(groups, scores):
     lines = ["# Model ranking", "", f"Updated {time.strftime('%Y-%m-%d %H:%M %Z')}. Measured over {WINDOW_DAYS} days.", ""]
-    names = [name for name in dict.fromkeys(groups.get("free-auto", []) + groups.get("private-auto", []))]
+    names = [name for name in dict.fromkeys(groups.get("free-auto", []) + groups["private-auto"])]
     lines += ["| Model | Score | Accuracy | Coding | Availability | Median time | Quota | Tests |",
               "|---|---|---|---|---|---|---|---|"]
     for name in names:
@@ -388,12 +383,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=("config", "bench", "show"))
     parser.add_argument("--full", action="store_true")
+    parser.add_argument("--paid", action="store_true")
     args = parser.parse_args()
     state, env = Path(os.environ["GATEWAY_STATE"]), read_env(os.environ["GATEWAY_ENV"])
     if args.command == "show":
         print((state / "RANKING.md").read_text())
         return
-    allow_paid = env.get("GATEWAY_PAID_MODELS") == "on"
     catalog = yaml.safe_load((HERE / "catalog.yaml").read_text())
     base = yaml.safe_load((HERE.parent / "litellm_config.yaml").read_text())
     free = free_models(catalog, env, current_listing(catalog, env, state))
@@ -402,14 +397,14 @@ def main():
         conn.execute(SCHEMA)
         if args.command == "bench":
             targets = {name: model["provider"] for name, model in free.items()}
-            if args.full and allow_paid:
+            if args.paid:
                 targets.update({item["model_name"]: "bedrock" for item in base["model_list"]
                                 if item["model_name"].startswith("private-")})
             bench(conn, env["LITELLM_MASTER_KEY"], targets, catalog, args.full)
         rows = conn.execute("SELECT model, test, outcome, seconds FROM results WHERE at>?",
                             (time.time() - WINDOW_DAYS * 86400,)).fetchall()
     scores = score_models(rows, quotas, catalog["weights"])
-    config, groups = build_config(base, free, scores, model_limits(env["LITELLM_MASTER_KEY"], state), allow_paid)
+    config, groups = build_config(base, free, scores, model_limits(env["LITELLM_MASTER_KEY"], state))
     (state / "RANKING.md").write_text(report(groups, scores))
     if args.command == "bench":
         return

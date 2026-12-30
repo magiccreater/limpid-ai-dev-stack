@@ -52,24 +52,22 @@ class RankingTests(unittest.TestCase):
 
 
 class RoutingTests(unittest.TestCase):
-    def config(self, env=KEYS, listed=None, allow_paid=True):
-        return rank.build_config(BASE, rank.free_models(CATALOG, env, listed or {}), {}, allow_paid=allow_paid)
+    def config(self, env=KEYS, listed=None):
+        return rank.build_config(BASE, rank.free_models(CATALOG, env, listed or {}), {})
 
-    def test_paid_models_are_absent_unless_switched_on(self):
-        config, groups = rank.build_config(BASE, rank.free_models(CATALOG, KEYS, {}), {})
-        names = {item["model_name"] for item in config["model_list"]}
-        self.assertEqual({name for name in names if not name.startswith("free-")}, {"auto"})
-        for item in config["model_list"]:
-            model = item["litellm_params"]["model"]
-            self.assertFalse(model.startswith("bedrock/"), model)
-            if model.startswith("openrouter/"):
-                self.assertTrue(model.endswith(":free"), model)
-        router = config["router_settings"]
-        targets = [name for item in router["fallbacks"] for chain in item.values() for name in chain]
-        self.assertLessEqual({*targets, *router["model_group_alias"].values()}, names)
-        self.assertNotIn("private-auto", groups)
-        with self.assertRaises(SystemExit):
-            self.config(env={}, allow_paid=False)
+    def test_paid_models_are_served_but_never_reached_from_a_free_name(self):
+        config, groups = self.config()
+        targets = {item["model_name"]: item["litellm_params"]["model"] for item in config["model_list"]}
+        self.assertTrue(targets["private-coder"].startswith("bedrock/"))
+        fallbacks = {name: chain for item in config["router_settings"]["fallbacks"] for name, chain in item.items()}
+        free = [name for name in targets if name.startswith("free-") or name == "auto"]
+        self.assertIn("auto", free)
+        for name in free:
+            for hop in (name, *fallbacks.get(name, [])):
+                self.assertFalse(targets[hop].startswith("bedrock/"), (name, hop))
+                if targets[hop].startswith("openrouter/"):
+                    self.assertTrue(targets[hop].endswith(":free"), (name, hop))
+        self.assertFalse([name for name in config["router_settings"]["model_group_alias"] if name in free])
 
     def test_private_requests_never_reach_a_free_or_open_model(self):
         config, groups = self.config()
@@ -97,7 +95,7 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(list(rank.free_models(CATALOG, only, listed)), ["free-openrouter-glm-5.3"])
         config, groups = self.config(env={})
         self.assertNotIn("free-auto", groups)
-        self.assertTrue(groups["auto"][0].startswith("private-"))
+        self.assertNotIn("auto", groups)
         self.assertNotIn("x", [item["litellm_params"].get("api_key") for item in config["model_list"]])
 
     def test_group_limits_fit_the_smallest_model_in_the_chain(self):

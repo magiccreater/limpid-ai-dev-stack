@@ -19,19 +19,21 @@ picks a model name:
 |---|---|---|
 | `free-auto` | free models, best first | public work |
 | `free-coder`, `free-fast` | same pool, ordered by coding or speed | public work |
-| `auto` | same as `free-auto`, then Bedrock if paid models are on | public work |
-| `private-auto` | Bedrock Sydney; only if paid models are on | client code, finances, anything private |
+| `auto` | same as `free-auto` | public work |
+| `private-coder`, `private-general`, ... | that Bedrock model in Sydney (**paid**) | client code, finances, anything private |
+| `private-auto` | Bedrock, best first (**paid**) | the same |
 
 **Free providers may keep or train on prompts.** Send them only what you would publish.
-With paid models off, nothing here is private, and asking for `private-auto` is an error.
 
 ## Paid models
 
-Off by default: Bedrock and paid OpenRouter models are left out of the config and the
-tests, even if `.env` holds AWS keys. To turn them on, check which AWS account the keys
-bill (`aws sts get-caller-identity`), add `GATEWAY_PAID_MODELS=on` to `~/dev-stack/.env`
-and run `./gateway.sh up`. Workforce runs and the Continue config use `private-*` models,
-so they need this.
+A paid model runs only when you ask for it by name. `free-*` and `auto` never move to
+one, and `private-*` never moves to a free one. Each Bedrock model and each project key
+stops at $1 a month.
+
+`private-*` needs `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in `~/dev-stack/.env`.
+Check which AWS account they bill first (`aws sts get-caller-identity`), then run
+`./gateway.sh up`. `aws/bedrock-access.yaml` creates a user that can call only these models.
 
 ## OpenCode and OpenClaw
 
@@ -41,13 +43,16 @@ npm install -g @opencode/cli@2.7.0 openclaw@2026.12.23   # Node 24.24.0 or later
 ./gateway.sh connect openclaw    # then run: openclaw gateway, or openclaw agent --local
 ```
 
-Each gets its own key, which can only call `free-*` and `auto`, and a config from
-`clients/`. An existing config is backed up beside the new one. OpenCode may use no other
+Each starts on a free model. To switch, use `/models` in OpenCode or `/model Private` in
+OpenClaw, and switch back afterwards. For one run, use
+`opencode run -m litellm/private-coder "..."` or `openclaw agent --model litellm/private-coder`.
+
+Each gets its own key and a config from `clients/`. An existing config is backed up beside the new one. OpenCode may use no other
 provider and may not read `.env` files with its read tool; shell commands still can.
 OpenClaw starts with no chat channels. Do not connect one that carries private messages.
 
 `just client-configs` and `scripts/setup_openclaw.sh` replace the OpenClaw config with the
-paid one. Run `connect openclaw` again afterwards.
+one that starts on a paid model. Run `connect openclaw` again afterwards.
 
 ## Providers
 
@@ -80,7 +85,7 @@ answer. Model-written code runs in a container with no network or files.
 Score = 40% accuracy + 30% availability + 15% speed + 15% quota, over 14 days. Change the
 shares in `catalog.yaml`. Models under 50% accuracy go last, whatever their score. An
 unpublished quota counts as 0.5. A scheduled run sends two tests per free model and at
-most 12 a day to OpenRouter. `bench --full` also tests Bedrock if paid models are on.
+most 12 a day to OpenRouter. Only `bench --paid` tests Bedrock, for a few cents.
 
 Six tests separate working models from poor ones. They do not settle close scores.
 
