@@ -4,7 +4,11 @@
 #   gateway.sh bench [--full] test and re-rank the models
 #   gateway.sh apply          use the new order (restarts for about a minute if it changed)
 #   gateway.sh rank           show the ranking
-#   gateway.sh key PROJECT    create a key for one project ($1 a month paid cap)
+#   gateway.sh key PROJECT [MODELS]
+#                             create a key for one project ($1 a month paid cap),
+#                             optionally limited to a comma-separated list of models
+#   gateway.sh connect opencode|openclaw
+#                             give the tool its own free-models-only key and config
 #   gateway.sh schedule       with cron: re-rank every 6 hours, apply at 04:40
 #   gateway.sh status         check the gateway and which providers have keys
 set -euo pipefail
@@ -54,10 +58,29 @@ case "${1:-}" in
     [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "Use letters, digits, dot, dash or underscore." >&2; exit 1; }
     file="$GATEWAY_STATE/keys/$name.env"
     [ ! -e "$file" ] || { echo "$file already exists." >&2; exit 1; }
+    models="${3:-}"
+    [[ "$models" =~ ^[A-Za-z0-9._,-]*$ ]] || { echo "Separate model names with commas." >&2; exit 1; }
+    [ -z "$models" ] || models="\"${models//,/\",\"}\""
     key="$(api "$url/key/generate" -H 'Content-Type: application/json' \
-      -d "{\"key_alias\":\"$name\",\"max_budget\":1,\"budget_duration\":\"30d\"}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')"
+      -d "{\"key_alias\":\"$name\",\"max_budget\":1,\"budget_duration\":\"30d\",\"models\":[$models]}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')"
     printf 'OPENAI_BASE_URL=%s/v1\nOPENAI_API_KEY=%s\n' "$url" "$key" > "$file"
     echo "Saved $file" ;;
+  connect)
+    case "${2:-}" in
+      opencode) source=opencode.jsonc; target="$HOME/.config/opencode/opencode.jsonc" ;;
+      openclaw) source=openclaw.json; target="$HOME/.openclaw/openclaw.json" ;;
+      *) echo "Usage: gateway.sh connect opencode|openclaw" >&2; exit 1 ;;
+    esac
+    [ -e "$GATEWAY_STATE/keys/$2.env" ] || "$0" key "$2" free-auto,free-coder,free-fast,auto
+    sed -n 's/^OPENAI_API_KEY=//p' "$GATEWAY_STATE/keys/$2.env" > "$GATEWAY_STATE/keys/$2.key"
+    if [ "$2" = openclaw ] && [ ! -s "$GATEWAY_STATE/keys/openclaw-control.key" ]; then
+      python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "$GATEWAY_STATE/keys/openclaw-control.key"
+    fi
+    mkdir -p "$(dirname "$target")"; chmod 700 "$(dirname "$target")"
+    if [ -e "$target" ] && ! cmp -s "$here/clients/$source" "$target"; then
+      cp -p "$target" "$target.backup-$(date +%Y%m%d-%H%M%S)"
+    fi
+    cp "$here/clients/$source" "$target"; echo "Wrote $target" ;;
   schedule)
     # cron starts with a bare PATH
     tools="$(dirname "$(command -v uv)"):$(dirname "$(command -v docker)"):/usr/bin:/bin"
@@ -68,8 +91,9 @@ case "${1:-}" in
     echo "Scheduled: tests every 6 hours, new order applied at 04:40." ;;
   status)
     curl -sf -m 5 "$url/health/readiness" >/dev/null && echo "Gateway: ready" || echo "Gateway: not answering"
+    if [ "$(value GATEWAY_PAID_MODELS)" = on ]; then echo "Paid models: on"; else echo "Paid models: off"; fi
     for key in $(sed -nE 's/^    key: (.*)$/\1/p' "$here/catalog.yaml"); do
       if [ -n "$(value "$key")" ]; then echo "$key: set"; else echo "$key: missing"; fi
     done ;;
-  *) sed -n '2,10p' "$0"; exit 1 ;;
+  *) sed -n '2,14p' "$0"; exit 1 ;;
 esac

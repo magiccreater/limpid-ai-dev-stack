@@ -52,8 +52,24 @@ class RankingTests(unittest.TestCase):
 
 
 class RoutingTests(unittest.TestCase):
-    def config(self, env=KEYS, listed=None):
-        return rank.build_config(BASE, rank.free_models(CATALOG, env, listed or {}), {})
+    def config(self, env=KEYS, listed=None, allow_paid=True):
+        return rank.build_config(BASE, rank.free_models(CATALOG, env, listed or {}), {}, allow_paid=allow_paid)
+
+    def test_paid_models_are_absent_unless_switched_on(self):
+        config, groups = rank.build_config(BASE, rank.free_models(CATALOG, KEYS, {}), {})
+        names = {item["model_name"] for item in config["model_list"]}
+        self.assertEqual({name for name in names if not name.startswith("free-")}, {"auto"})
+        for item in config["model_list"]:
+            model = item["litellm_params"]["model"]
+            self.assertFalse(model.startswith("bedrock/"), model)
+            if model.startswith("openrouter/"):
+                self.assertTrue(model.endswith(":free"), model)
+        router = config["router_settings"]
+        targets = [name for item in router["fallbacks"] for chain in item.values() for name in chain]
+        self.assertLessEqual({*targets, *router["model_group_alias"].values()}, names)
+        self.assertNotIn("private-auto", groups)
+        with self.assertRaises(SystemExit):
+            self.config(env={}, allow_paid=False)
 
     def test_private_requests_never_reach_a_free_or_open_model(self):
         config, groups = self.config()
@@ -83,6 +99,12 @@ class RoutingTests(unittest.TestCase):
         self.assertNotIn("free-auto", groups)
         self.assertTrue(groups["auto"][0].startswith("private-"))
         self.assertNotIn("x", [item["litellm_params"].get("api_key") for item in config["model_list"]])
+
+    def test_group_limits_fit_the_smallest_model_in_the_chain(self):
+        limits = {"a": {"max_input_tokens": 100, "max_output_tokens": 9}, "b": {"max_input_tokens": 50}}
+        self.assertEqual(rank.group_limits(["a", "b", "unknown"], limits),
+                         {"max_input_tokens": 50, "max_output_tokens": 9})
+        self.assertEqual(rank.group_limits(["unknown"], limits), {})
 
 
 class BenchmarkTests(unittest.TestCase):

@@ -1,0 +1,42 @@
+// OpenClaw through the home gateway. Written by: gateway.sh connect openclaw
+// Free providers may keep prompts: do not connect channels that carry private messages.
+{
+  secrets: {
+    providers: {
+      gatewaykey: { source: "file", path: "~/litellm-home/keys/openclaw.key", mode: "singleValue" },
+      controltoken: { source: "file", path: "~/litellm-home/keys/openclaw-control.key", mode: "singleValue" }
+    }
+  },
+  // Its control server answers this machine only, and only with the token.
+  gateway: {
+    mode: "local",
+    bind: "loopback",
+    auth: { mode: "token", token: { source: "file", provider: "controltoken", id: "value" } }
+  },
+  models: {
+    mode: "merge",
+    providers: {
+      litellm: {
+        baseUrl: "http://127.0.0.1:4000/v1",
+        apiKey: { source: "file", provider: "gatewaykey", id: "value" },
+        api: "openai-completions",
+        timeoutSeconds: 300,
+        models: [
+          { id: "free-auto", name: "Free: best first", reasoning: false, input: ["text"], contextWindow: 262144, maxTokens: 32768 },
+          { id: "free-coder", name: "Free: coding", reasoning: false, input: ["text"], contextWindow: 262144, maxTokens: 32768 },
+          { id: "free-fast", name: "Free: fastest first", reasoning: false, input: ["text"], contextWindow: 262144, maxTokens: 32768 }
+        ]
+      }
+    }
+  },
+  agents: {
+    defaults: {
+      model: { primary: "litellm/free-auto" },
+      models: {
+        "litellm/free-auto": { alias: "Free" },
+        "litellm/free-coder": { alias: "Coder" },
+        "litellm/free-fast": { alias: "Fast" }
+      }
+    }
+  }
+}
